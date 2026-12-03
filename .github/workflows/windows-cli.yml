@@ -20,7 +20,15 @@ jobs:
         with:
           targets: x86_64-pc-windows-msvc
       - name: Build Windows x64 executable
-        run: cargo build --locked --release --package libcfd-cli --target x86_64-pc-windows-msvc
+        shell: pwsh
+        run: |
+          cargo build --locked --release --package libcfd-cli --target x86_64-pc-windows-msvc *> cargo-build.log
+          $buildExitCode = $LASTEXITCODE
+          if ($buildExitCode -ne 0) {
+            Get-Content cargo-build.log -Tail 35 | ForEach-Object { Write-Output "::error::$_" }
+            exit $buildExitCode
+          }
+          Get-Content cargo-build.log -Tail 20
       - name: Upload Windows x64 artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:

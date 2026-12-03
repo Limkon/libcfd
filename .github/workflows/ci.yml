@@ -16,4 +16,13 @@ jobs:
           persist-credentials: false
           submodules: false
       - uses: cachix/install-nix-action@13d8dd58da0234aa297dedd986986ccb8e7f3e24 # v31
-      - run: nix flake check -L
+      - name: Validate workspace
+        shell: bash
+        run: |
+          set +e
+          nix flake check -L > nix-check.log 2>&1
+          check_status=$?
+          tail -n 35 nix-check.log | while IFS= read -r line; do
+            printf '::error::%s\n' "$line"
+          done
+          exit "$check_status"
