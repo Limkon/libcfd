@@ -5,6 +5,7 @@
 | Path | Contents |
 |---|---|
 | `crates/libcfd` | Public tunnel, edge and origin APIs, examples, and tests |
+| `crates/libcfd-cli` | Lightweight named-tunnel CLI and local HTTP/WebSocket proxy |
 | `crates/libcfd-rpc` | Cap'n Proto schemas, pregenerated bindings, and the registration RPC client |
 | `research/` | Protocol notes and a read-only `cloudflared` reference checkout (git submodule) |
 

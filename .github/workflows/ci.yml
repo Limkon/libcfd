@@ -8,6 +8,64 @@ permissions:
   contents: read
 
 jobs:
+  fmt:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          submodules: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+      - name: Check formatting
+        shell: bash
+        run: |
+          set +e
+          cargo fmt --all --check > fmt-check.log 2>&1
+          check_status=$?
+          cat fmt-check.log
+          if [ "$check_status" -ne 0 ]; then
+            cargo fmt --all
+            git diff > fmt.patch
+            emit_chunks() {
+              local title="$1" file="$2" max_chunks="$3"
+              local size off idx total chunk
+              size=$(wc -c < "$file")
+              off=0
+              idx=0
+              total=$(( (size + 3999) / 4000 ))
+              [ "$total" -lt 1 ] && total=1
+              while [ "$off" -lt "$size" ] && [ "$idx" -lt "$max_chunks" ]; do
+                chunk=$(dd if="$file" bs=1 skip="$off" count=4000 2>/dev/null | sed ':a;N;$!ba;s/\n/%0A/g')
+                printf '::error title=%s %d/%d::%s\n' "$title" "$((idx + 1))" "$total" "$chunk"
+                off=$((off + 4000))
+                idx=$((idx + 1))
+              done
+            }
+            printf '::notice title=fmt.patch size::%s bytes\n' "$(wc -c < fmt.patch)"
+            emit_chunks "fmt.patch" fmt.patch 8
+            fsize=$(wc -c < fmt-check.log)
+            printf '::notice title=fmt-check.log size::%s bytes\n' "$fsize"
+            if [ "$fsize" -le 4000 ]; then
+              enc=$(sed ':a;N;$!ba;s/\n/%0A/g' fmt-check.log)
+              printf '::error title=fmt-check.log::%s\n' "$enc"
+            else
+              emit_chunks "fmt-check.log" fmt-check.log 4
+            fi
+          fi
+          exit "$check_status"
+      - name: Upload formatting diagnostics
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: fmt-patch
+          path: |
+            fmt-check.log
+            fmt.patch
+          if-no-files-found: warn
+          retention-days: 7
+
   validation:
     runs-on: ubuntu-latest
     steps:
@@ -16,4 +74,48 @@ jobs:
           persist-credentials: false
           submodules: false
       - uses: cachix/install-nix-action@13d8dd58da0234aa297dedd986986ccb8e7f3e24 # v31
-      - run: nix flake check -L
+      - name: Validate workspace
+        shell: bash
+        run: |
+          set +e
+          nix flake check -L > nix-check.log 2>&1
+          check_status=$?
+          emit_chunks() {
+            local title="$1" file="$2" max_chunks="$3"
+            local size off idx total chunk
+            size=$(wc -c < "$file")
+            off=0
+            idx=0
+            total=$(( (size + 3999) / 4000 ))
+            [ "$total" -lt 1 ] && total=1
+            while [ "$off" -lt "$size" ] && [ "$idx" -lt "$max_chunks" ]; do
+              chunk=$(dd if="$file" bs=1 skip="$off" count=4000 2>/dev/null | sed ':a;N;$!ba;s/\n/%0A/g')
+              printf '::error title=%s %d/%d::%s\n' "$title" "$((idx + 1))" "$total" "$chunk"
+              off=$((off + 4000))
+              idx=$((idx + 1))
+            done
+          }
+          if [ "$check_status" -ne 0 ]; then
+            printf '::notice title=nix-check.log::size=%s diffin=%s errorcol=%s status=%s\n' \
+              "$(wc -c < nix-check.log)" \
+              "$(grep -c 'Diff in' nix-check.log)" \
+              "$(grep -c 'error:' nix-check.log)" \
+              "$check_status"
+            head -c 4000 nix-check.log > nix-head.txt
+            emit_chunks "nix head" nix-head.txt 1
+            grep 'Diff in' nix-check.log | head -c 4000 > nix-diffs.txt
+            if [ -s nix-diffs.txt ]; then
+              emit_chunks "nix diffs" nix-diffs.txt 1
+            fi
+            tail -c 8000 nix-check.log > nix-tail.txt
+            emit_chunks "nix tail" nix-tail.txt 2
+          fi
+          exit "$check_status"
+      - name: Upload validation log
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: nix-check-log
+          path: nix-check.log
+          if-no-files-found: warn
+          retention-days: 7

@@ -1,0 +1,57 @@
+name: Windows CLI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          submodules: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+      - name: Build Windows x64 executable
+        shell: pwsh
+        run: |
+          cargo build --locked --release --package libcfd-cli --target x86_64-pc-windows-msvc *> cargo-build.log
+          $buildExitCode = $LASTEXITCODE
+          if ($buildExitCode -ne 0) {
+            $text = (Get-Content cargo-build.log -Tail 600) -join "`n"
+            $total = [Math]::Ceiling($text.Length / 4000)
+            Write-Output "::notice title=cargo-build.log::$($text.Length) chars, $total chunks"
+            $chunkCount = [Math]::Min($total, 8)
+            for ($i = 0; $i -lt $chunkCount; $i++) {
+              $part = $text.Substring($i * 4000, [Math]::Min(4000, $text.Length - $i * 4000))
+              $enc = $part -replace "`n", "%0A"
+              Write-Output "::error title=windows build $($i + 1)/$total::$enc"
+            }
+          } else {
+            Get-Content cargo-build.log -Tail 20
+          }
+          exit $buildExitCode
+      - name: Upload Windows x64 artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: libcfd-windows-x64
+          path: target/x86_64-pc-windows-msvc/release/libcfd.exe
+          if-no-files-found: error
+          retention-days: 14
+      - name: Upload build diagnostics
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: windows-build-diagnostics
+          path: |
+            cargo-build.log
+            Cargo.lock
+          if-no-files-found: warn
+          retention-days: 7
