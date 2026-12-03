@@ -95,7 +95,24 @@ The lightweight CLI uses named tunnels and the HTTP/2 edge transport. It forward
 .\libcfd.exe --token-file .\tunnel-token.txt --origin http://127.0.0.1:8080
 ```
 
-The workflow builds the Windows x64 executable and publishes it as the `libcfd-windows-x64` artifact (retained for 14 days). The CLI does not enable QUIC, quick tunnels, TCP origins, credentials JSON files, or axum integration. Use the Rust library for those features.
+The workflow builds the Windows x64 executable and publishes it as the `libcfd-windows-x64` artifact (retained for 14 days); the artifact also contains `install-windows.ps1`. The CLI does not enable QUIC, quick tunnels, TCP origins, credentials JSON files, or axum integration. Use the Rust library for those features.
+
+### Auto-start install script
+
+`install-windows.ps1` is the `libcfd.exe` counterpart of `cloudflared service install`: it copies the executable to `Program Files\libcfd`, stores the connector token in an ACL-restricted file (SYSTEM and Administrators only, never on a command line), registers a scheduled task that starts the connector at system boot as SYSTEM with automatic restart, and starts it immediately. Run it from an elevated 64-bit PowerShell:
+
+```powershell
+Set-ExecutionPolicy -Scope Process Bypass -Force
+
+# token from a file (preferred) or inline
+.\install-windows.ps1 -ExePath .\libcfd.exe -TokenFile .\tunnel-token.txt -Origin http://127.0.0.1:8080
+.\install-windows.ps1 -ExePath .\libcfd.exe -Token 'eyJhIjoi...'
+
+# verify, stop, or remove
+Start-ScheduledTask -TaskName libcfd-tunnel
+Stop-ScheduledTask -TaskName libcfd-tunnel
+.\install-windows.ps1 -Uninstall
+```
 
 ## Writing origins
 
