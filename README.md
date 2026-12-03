@@ -99,7 +99,7 @@ The workflow builds the Windows x64 executable and publishes it as the `libcfd-w
 
 ### Auto-start install script
 
-`install-windows.ps1` is the counterpart of `cloudflared service install`. Run it with **no parameters** from an elevated 64-bit PowerShell for an interactive install: it prompts for everything, accepts paths typed or **dragged into the window**, and the executable may have **any file name** (`libcfd.exe`, `cf_file_server.exe`, ...). It stores the connector token in an ACL-restricted file (SYSTEM and Administrators only, never on a command line), registers a scheduled task that starts the connector at system boot as SYSTEM with automatic restart, writes an `install-manifest.json`, and starts it immediately:
+`install-windows.ps1` is the counterpart of `cloudflared service install` (its interactive prompts are in Simplified Chinese). Run it with **no parameters** from an elevated 64-bit PowerShell for an interactive install: it prompts for everything, accepts paths typed or **dragged into the window**, and the executable may have **any file name** (`libcfd.exe`, `cf_file_server.exe`, ...). It stores the connector token in an ACL-restricted file (SYSTEM and Administrators only, never on a command line), registers a scheduled task that starts the connector at system boot as SYSTEM with automatic restart, writes an `install-manifest.json`, and starts it immediately:
 
 ```powershell
 Set-ExecutionPolicy -Scope Process Bypass -Force

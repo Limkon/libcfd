@@ -1,446 +1,665 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 #Requires -RunAsAdministrator
-
 <#
-.SYNOPSIS
-    Interactive installer for the libcfd Windows named-tunnel connector.
+  为 libcfd / 任意命名的 Windows 连接器可执行文件安装开机自启。
 
-.DESCRIPTION
-    install-windows.ps1 is the counterpart of `cloudflared service install`.
-    Run it with no parameters for a fully interactive install:
+  无参数运行时进入交互模式，逐项提示，可直接把文件拖进窗口：
+      .\install-windows.ps1
+      .\install-windows.ps1 -Help
 
-      * prompts for the executable (type the path or drag the file into the
-        window) - any file name is accepted, not just libcfd.exe
-      * prompts for the connector token (paste it hidden, or type/drag the
-        path of any token file)
-      * prompts for the local origin, install directory and task name,
-        each with a sensible default shown in [brackets]
-      * copies the executable, stores the token in a UTF-8 (no BOM) file
-        restricted to SYSTEM and Administrators, registers a scheduled task
-        that starts the connector at system boot as SYSTEM, and starts it
+  带 -ExePath 运行时不产生任何提示（无人值守）：
+      .\install-windows.ps1 -ExePath 'C:\apps\cf_file_server.exe' -TokenFile 'C:\apps\token.txt' -Origin http://127.0.0.1:3000
 
-    All values can also be passed as parameters for unattended installs;
-    when -ExePath is supplied the script runs without prompting.
-    The executable may have any file name; the task name defaults to the
-    executable's base name (or to an already-registered matching task, so
-    re-running the installer does not create duplicates).
+  .PARAMETER ExePath
+      连接器可执行文件的完整路径（文件名任意）。交互模式下省略则提示输入。
 
-.PARAMETER ExePath
-    Path to the executable to install. Omit it for the interactive install.
+  .PARAMETER TokenFile
+      包含连接器令牌的文件。交互模式下省略时会提示：可粘贴令牌、给出文件路径或直接输入令牌。
 
-.PARAMETER Token
-    Connector token string (starts with eyJ). Alternative to -TokenFile.
+  .PARAMETER Token
+      写入安装令牌文件的令牌值（不会出现在计划任务命令行里）。
 
-.PARAMETER TokenFile
-    Path to a text file containing the connector token (any file name).
-    Provide either -Token or -TokenFile, not both.
+  .PARAMETER Origin
+      本地 HTTP 源站地址（须以 http:// 开头）。默认 http://127.0.0.1:8080，可在交互模式中修改。
 
-.PARAMETER Origin
-    Local HTTP origin that tunnel traffic is forwarded to.
-    Must be an http:// URL (the CLI does not accept https origins).
-    Default: http://127.0.0.1:8080
+  .PARAMETER InstallDir
+      安装目录。默认使用可执行文件所在目录，可在交互模式中修改。
 
-.PARAMETER InstallDir
-    Installation directory. Default: the directory containing the executable.
+  .PARAMETER TaskName
+      计划任务名称（默认取可执行文件名的主名）。重装时自动沿用已注册的任务。
 
-.PARAMETER TaskName
-    Name of the scheduled task. Default: the executable's base name, or the
-    name of an existing matching task if one is found.
-
-.PARAMETER NoStart
-    Register the task but do not start the connector immediately.
-
-.PARAMETER Uninstall
-    Remove the scheduled task and the installation directory. Detected
-    automatically from registered tasks; prompts when ambiguous.
-
-.EXAMPLE
-    .\install-windows.ps1
-
-.EXAMPLE
-    .\install-windows.ps1 -ExePath 'C:\apps\cf_file_server.exe' -TokenFile 'C:\apps\my-token.txt' -Origin http://127.0.0.1:3000
-
-.EXAMPLE
-    .\install-windows.ps1 -Uninstall
+  .PARAMETER Uninstall
+      停止并移除本脚本创建的计划任务、安装目录及令牌文件（不改动隧道或 Cloudflare 侧配置）。
 #>
-[CmdletBinding(DefaultParameterSetName = 'Install')]
+[CmdletBinding()]
 param(
-    [Parameter(ParameterSetName = 'Install')]
-    [string]$ExePath,
+    [ValidateScript({ Test-Path -LiteralPath $_ -PathType Leaf })]
+    [string] $ExePath,
 
-    [Parameter(ParameterSetName = 'Install')]
-    [string]$Token,
+    [ValidateScript({ Test-Path -LiteralPath $_ -PathType Leaf })]
+    [string] $TokenFile,
 
-    [Parameter(ParameterSetName = 'Install')]
-    [string]$TokenFile,
+    [string] $Token,
 
-    [Parameter(ParameterSetName = 'Install')]
-    [string]$Origin,
+    [string] $Origin = 'http://127.0.0.1:8080',
 
-    [Parameter(ParameterSetName = 'Install')]
-    [string]$InstallDir,
+    [string] $InstallDir,
 
-    [Parameter(ParameterSetName = 'Install')]
-    [string]$TaskName,
+    [string] $TaskName,
 
-    [Parameter(ParameterSetName = 'Install')]
-    [switch]$NoStart,
+    [switch] $Uninstall,
 
-    [Parameter(Mandatory = $true, ParameterSetName = 'Uninstall')]
-    [switch]$Uninstall
+    [switch] $Help
 )
 
+Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
-$TaskDescription = 'libcfd named-tunnel connector (HTTP/2 to the Cloudflare edge)'
-$ManifestName = 'install-manifest.json'
-$Utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 
-function Write-Step {
-    param([string]$Message)
-    Write-Host "[libcfd] $Message" -ForegroundColor Cyan
+# 让控制台正确显示中文（Windows PowerShell 5.1 与 PowerShell 7 均适用）。
+try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch { }
+
+$TaskDescriptionPrefix = 'libcfd'
+$TaskDescription = 'libcfd named-tunnel connector (HTTP/2 to the Cloudflare edge)'
+$TokenFileName = 'tunnel-token.txt'
+$ManifestFileName = 'install-manifest.json'
+$ScriptName = 'install-windows.ps1'
+
+function Show-Help {
+    Write-Host @"
+libcfd Windows 连接器安装脚本 $ScriptName
+
+  交互模式（推荐）：不带任何参数运行，按提示逐项输入，路径可直接拖进窗口：
+      .\install-windows.ps1
+
+  无人值守：提供 -ExePath 即完全不提示：
+      .\install-windows.ps1 -ExePath 'C:\apps\cf_file_server.exe' -TokenFile 'C:\apps\tunnel-token.txt' -Origin http://127.0.0.1:3000
+
+  卸载：
+      .\install-windows.ps1 -Uninstall
+
+  令牌（任选其一）：
+    -TokenFile  令牌文件路径
+    -Token      令牌值（不会出现在计划任务命令行里）
+  两者都未提供时，交互模式会提示输入（可隐藏粘贴）；无人值守模式则直接报错。
+
+  默认值：
+    -Origin      http://127.0.0.1:8080
+    -InstallDir  可执行文件所在目录
+    -TaskName    可执行文件名的主名（如 cf_file_server.exe -> cf_file_server）
+"@
+}
+
+function Get-ProcessListByExePath {
+    param([Parameter(Mandatory)] [string] $ExePath)
+
+    $processes = @(Get-Process -ErrorAction SilentlyContinue |
+        Where-Object { $_.Path -and ((Split-Path -Leaf $_.Path) -eq (Split-Path -Leaf $ExePath)) })
+
+    if ($processes.Count -gt 0) {
+        return ,$processes
+    }
+
+    $exeLeaf = Split-Path -Leaf $ExePath
+    try {
+        $ownerSids = @(
+            Get-CimInstance -ClassName Win32_Process -Filter "Name = '$exeLeaf'" -ErrorAction Stop |
+            ForEach-Object {
+                try {
+                    $owner = Invoke-CimMethod -InputObject $_ -MethodName GetOwner -ErrorAction Stop
+                    if ($owner -and $owner.User) {
+                        $ntAccount = New-Object System.Security.Principal.NTAccount($owner.Domain, $owner.User)
+                        $ntAccount.Translate([System.Security.Principal.SecurityIdentifier]).Value
+                    }
+                }
+                catch {
+                    # 忽略：无法确定属主的进程条目会在下一步被过滤掉。
+                }
+            } |
+            Where-Object { $_ } |
+            Sort-Object -Unique
+        )
+
+        if ($ownerSids.Count -gt 0) {
+            $candidates = @()
+            foreach ($sid in $ownerSids) {
+                $candidates += Get-Process -IncludeUserName -ErrorAction Stop |
+                    Where-Object { $_.UserName -and ($_.UserName -like "*\$sid" -or $_.UserName -eq $sid) } |
+                    Where-Object { $_.Path -and ((Split-Path -Leaf $_.Path) -eq $exeLeaf) }
+            }
+
+            $unique = @()
+            foreach ($candidate in $candidates) {
+                if (-not ($unique | Where-Object { $_.Id -eq $candidate.Id })) {
+                    $unique += $candidate
+                }
+            }
+
+            if ($unique.Count -gt 0) {
+                return ,$unique
+            }
+        }
+    }
+    catch {
+        # Get-Process -IncludeUserName 在部分主机上不可用：退回下方的名称匹配。
+    }
+
+    $processes = @(Get-Process -ErrorAction SilentlyContinue |
+        Where-Object { $_.ProcessName -eq [System.IO.Path]::GetFileNameWithoutExtension($exeLeaf) })
+
+    if ($processes.Count -eq 0) {
+        throw "没有找到与 '$exeLeaf' 匹配的运行进程，无法确认连接器状态。"
+    }
+
+    return ,$processes
+}
+
+function Stop-ConnectorProcessesByExePath {
+    param([Parameter(Mandatory)] [string] $ExePath)
+
+    $processes = @(Get-ProcessListByExePath -ExePath $ExePath)
+    foreach ($process in $processes) {
+        Write-Host "正在停止进程 $($process.Id) ($($process.ProcessName))。"
+        Stop-Process -Id $process.Id -Force
+    }
+
+    foreach ($process in $processes) {
+        $process.WaitForExit(10000) | Out-Null
+    }
+}
+
+function Wait-ForConnectorProcesses {
+    param(
+        [Parameter(Mandatory)] [string] $ExePath,
+        [Parameter(Mandatory)] [int] $TimeoutSeconds
+    )
+
+    $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
+    while ((Get-Date) -lt $deadline) {
+        $processes = @(Get-ProcessListByExePath -ExePath $ExePath)
+        if ($processes.Count -gt 0) {
+            return $true
+        }
+        Start-Sleep -Seconds 1
+    }
+
+    return $false
 }
 
 function Read-DragPath {
-    # Reads a path from the console. Quoted paths produced by dragging a
-    # file or folder into the window are accepted with or without quotes.
-    param([string]$Prompt)
-    $raw = Read-Host $Prompt
-    if ($null -eq $raw) { return '' }
-    return $raw.Trim().Trim([char[]]@('"', "'")).Trim()
+    param([Parameter(Mandatory)] [string] $Prompt)
+
+    $raw = (Read-Host $Prompt).Trim()
+    # PowerShell 在拖入带空格的路径时会自动加引号。
+    return $raw.Trim([char[]]@('"', "'"))
 }
 
-function ConvertFrom-SecureStringPlain {
-    param([securestring]$Secure)
-    $bstr = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($Secure)
+function Test-ConnectorOrigin {
+    param([string] $Value)
+
+    if (-not $Value) { return $false }
     try {
-        return [Runtime.InteropServices.Marshal]::PtrToStringBSTR($bstr)
+        $uri = [Uri] $Value
+        return $uri.Scheme -eq 'http'
     }
-    finally {
-        [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($bstr)
+    catch {
+        return $false
     }
 }
 
-function Get-InstalledTunnelTask {
-    # Returns registered tasks created by this installer (matched by their
-    # description), optionally filtered to the given executable path.
-    param([string]$ExePathFull)
-    $ours = @(Get-ScheduledTask -ErrorAction SilentlyContinue | Where-Object {
-        $_.Description -like "$TaskDescription*"
-    })
-    if ($ExePathFull) {
-        $ours = @($ours | Where-Object {
-            $_.Actions -and $_.Actions.Count -gt 0 -and $_.Actions[0].Execute -and
-            ($_.Actions[0].Execute -ieq $ExePathFull)
-        })
-    }
-    return ,$ours
-}
+function Get-DefaultOrigin {
+    param([Parameter(Mandatory)] [string] $TokenValue)
 
-# ---------------------------------------------------------------------------
-# Uninstall
-# ---------------------------------------------------------------------------
-if ($Uninstall) {
-    $asked = $false
-    $taskExe = $null
+    try {
+        $segments = $TokenValue.Split('.') | Where-Object { $_ }
+        if ($segments.Count -ge 2) {
+            $payload = [Text.Encoding]::UTF8.GetString(
+                [Convert]::FromBase64String($segments[1].Replace('-', '+').Replace('_', '/'))
+            ) | ConvertFrom-Json
 
-    if (-not $TaskName) {
-        $candidates = @(Get-InstalledTunnelTask)
-        if ($candidates.Count -eq 1) {
-            $TaskName = $candidates[0].TaskName
-            Write-Step "Detected task '$TaskName'"
+            if ($payload.tunnelID -and $payload.tunnelName) {
+                return "https://$($payload.tunnelName).cfargotunnel.com"
+            }
         }
-        elseif ($candidates.Count -gt 1) {
-            Write-Host 'Multiple connector tasks found:' -ForegroundColor Yellow
-            for ($i = 0; $i -lt $candidates.Count; $i++) {
-                $actionExe = ''
-                if ($candidates[$i].Actions -and $candidates[$i].Actions.Count -gt 0) {
-                    $actionExe = $candidates[$i].Actions[0].Execute
+    }
+    catch {
+        # 令牌不是 JWT 或缺少所需字段：使用默认值。
+    }
+
+    return 'http://127.0.0.1:8080'
+}
+
+function Test-TokenFileValue {
+    param([Parameter(Mandatory)] [string] $Value)
+
+    return ($Value -match '^[A-Za-z0-9_-]{20,}$') -or
+           ($Value -match '^[A-Za-z0-9_\-\.=+\/]{50,}$')
+}
+
+function Write-InteractiveSeparator {
+    Write-Host ''
+    Write-Host '=====================================' -ForegroundColor Cyan
+    Write-Host ' libcfd Windows 连接器安装程序' -ForegroundColor Cyan
+    Write-Host '=====================================' -ForegroundColor Cyan
+    Write-Host ''
+}
+
+if ($Help) {
+    Show-Help
+    exit 0
+}
+
+if ($Uninstall) {
+    Write-Host '正在卸载 libcfd 隧道服务...' -ForegroundColor Cyan
+
+    $candidateTasks = @(
+        Get-ScheduledTask -ErrorAction SilentlyContinue |
+        Where-Object { $_.Description -like "$TaskDescriptionPrefix*" } |
+        Where-Object {
+            $_.Actions |
+            Where-Object { $_.Execute -and ((Split-Path -Leaf $_.Execute) -match '(?i)^libcfd.*\.exe$' -or $_.Execute -eq 'conhost.exe') } |
+            ForEach-Object { $true } |
+            Where-Object { $_ } |
+            Select-Object -First 1
+        }
+    )
+
+    if ($candidateTasks.Count -eq 0) {
+        $candidateTasks = @(
+            Get-ScheduledTask -ErrorAction SilentlyContinue |
+            Where-Object { $_.Description -like "$TaskDescriptionPrefix*" }
+        )
+    }
+
+    if ($candidateTasks.Count -eq 0) {
+        throw "未找到由 $ScriptName 安装的计划任务。如需手工清理，可删除 $InstallDir（若存在）中的连接器文件。"
+    }
+
+    $selectedTasks = @($candidateTasks)
+    if ($candidateTasks.Count -gt 1) {
+        Write-Host '检测到多个连接器任务：'
+        for ($i = 0; $i -lt $candidateTasks.Count; $i++) {
+            $action = $candidateTasks[$i].Actions | Select-Object -First 1
+            Write-Host ("  [{0}] {1}  ({2})" -f ($i + 1), $candidateTasks[$i].TaskName, $action.Execute)
+        }
+        $selection = Read-Host ('选择要卸载的任务编号（逗号分隔；回车 = 全部）')
+        if ($selection.Trim()) {
+            $selectedTasks = @()
+            foreach ($part in ($selection -split ',')) {
+                $index = 0
+                if ([int]::TryParse($part.Trim(), [ref] $index) -and $index -ge 1 -and $index -le $candidateTasks.Count) {
+                    $selectedTasks += $candidateTasks[$index - 1]
                 }
-                Write-Host ('  [{0}] {1}  ({2})' -f ($i + 1), $candidates[$i].TaskName, $actionExe)
             }
-            $asked = $true
-            $sel = Read-Host "Select the task to remove [1-$($candidates.Count)]"
-            $idx = 0
-            if (-not [int]::TryParse($sel, [ref]$idx) -or $idx -lt 1 -or $idx -gt $candidates.Count) {
-                Write-Host 'Aborted (no valid selection).' -ForegroundColor Yellow
-                return
+            if ($selectedTasks.Count -eq 0) {
+                throw '选择无效：没有任何任务编号被解析。'
             }
-            $TaskName = $candidates[$idx - 1].TaskName
+        }
+    }
+
+    $uninstallDirs = @()
+    foreach ($task in $selectedTasks) {
+        $action = $task.Actions | Select-Object -First 1
+        if (-not $action) {
+            Write-Warning "计划任务 '$($task.TaskName)' 没有可执行动作，跳过。"
+            continue
+        }
+
+        $dir = $null
+        if ($action.WorkingDirectory) {
+            $dir = $action.WorkingDirectory
+        }
+        elseif ($action.Execute) {
+            $dir = Split-Path -Parent $action.Execute
+        }
+        if ($dir) {
+            $uninstallDirs += $dir
+        }
+
+        $existingProcesses = @(Get-Process -ErrorAction SilentlyContinue |
+            Where-Object { $_.Path -and ($dir -and $_.Path.StartsWith($dir, [StringComparison]::OrdinalIgnoreCase)) })
+
+        if ($existingProcesses.Count -gt 0) {
+            $answer = Read-Host ("停止由 '{0}' 启动的 {1} 个连接器进程？[Y/n]" -f $dir, $existingProcesses.Count)
+            if ($answer.Trim() -eq '' -or $answer.Trim() -match '^(?i)y(es)?$') {
+                foreach ($process in $existingProcesses) {
+                    Write-Host "正在停止进程 $($process.Id) ($($process.ProcessName))。"
+                    Stop-Process -Id $process.Id -Force
+                }
+            }
+            else {
+                Write-Warning ("未停止进程；{0} 仍被占用。" -f $dir)
+            }
+        }
+
+        Write-Host "正在移除计划任务 $($task.TaskName)。"
+        try {
+            Unregister-ScheduledTask -TaskName $task.TaskName -TaskPath $task.TaskPath -Confirm:$false
+        }
+        catch {
+            Write-Warning ("无法移除计划任务 '{0}': {1}" -f $task.TaskName, $_.Exception.Message)
+        }
+    }
+
+    $uninstallDirs = @($uninstallDirs | Sort-Object -Unique)
+    foreach ($dir in $uninstallDirs) {
+        $leaf = Split-Path -Leaf $dir
+        if ([string]::IsNullOrWhiteSpace($leaf)) {
+            Write-Warning "拒绝删除空白目录名的路径: '$dir'"
+            continue
+        }
+        if ((Test-Path -LiteralPath $dir) -and (Split-Path -Leaf $dir) -eq 'libcfd') {
+            $answer = Read-Host ("删除安装目录 {0}？[y/N]" -f $dir)
+            if ($answer.Trim() -match '^(?i)y(es)?$') {
+                Write-Host "正在删除 $dir。"
+                Remove-Item -LiteralPath $dir -Recurse -Force
+            }
         }
         else {
-            $asked = $true
-            $reply = Read-DragPath 'No connector task detected. Task name to remove (Enter to skip)'
-            if ($reply) { $TaskName = $reply }
+            Write-Warning ("安装目录 {0} 的名称不是 'libcfd'，为安全起见不删除；请手工清理。" -f $dir)
         }
     }
 
-    $task = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
-    if ($task) {
-        if ($task.Actions -and $task.Actions.Count -gt 0 -and $task.Actions[0].Execute) {
-            $taskExe = $task.Actions[0].Execute
-        }
-        if (-not $InstallDir -and $taskExe) {
-            $InstallDir = Split-Path -Parent $taskExe
-        }
-    }
-    elseif (-not $InstallDir) {
-        $asked = $true
-        $reply = Read-DragPath 'Install directory to delete (Enter to skip)'
-        if ($reply) { $InstallDir = $reply }
-    }
-
-    $parts = @()
-    if ($TaskName) { $parts += "task '$TaskName'" }
-    if ($InstallDir) { $parts += "files in '$InstallDir'" }
-    if ($parts.Count -eq 0) {
-        Write-Step 'Nothing to remove.'
-        return
-    }
-    if ($asked) {
-        $reply = Read-Host ('Proceed to remove {0}? [Y/n]' -f ($parts -join ' and '))
-        if ($reply -and $reply -notmatch '^[yY]') {
-            Write-Host 'Aborted.' -ForegroundColor Yellow
-            return
-        }
-    }
-
-    if ($task) {
-        Stop-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
-        Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false
-        Write-Step "Task '$TaskName' removed"
-    }
-    elseif ($TaskName) {
-        Write-Warning "Scheduled task not found: '$TaskName'"
-    }
-
-    if ($InstallDir -and (Test-Path -LiteralPath $InstallDir)) {
-        # Stop any process launched from that directory (any executable name).
-        $pattern = Join-Path $InstallDir '*'
-        Get-Process -ErrorAction SilentlyContinue | Where-Object {
-            try { $_.Path -and ($_.Path -like $pattern) } catch { $false }
-        } | Stop-Process -Force -ErrorAction SilentlyContinue
-        Start-Sleep -Milliseconds 500
-        Remove-Item -LiteralPath $InstallDir -Recurse -Force
-        Write-Step "Removed $InstallDir"
-    }
-    elseif ($InstallDir) {
-        Write-Step "Install directory not found: $InstallDir"
-    }
-
-    Write-Step 'Uninstall complete.'
-    return
+    Write-Host '卸载完成。隧道配置与 Cloudflare 侧设置未改动。' -ForegroundColor Green
+    exit 0
 }
 
-# ---------------------------------------------------------------------------
-# Interactive install (no -ExePath): prompt for everything not supplied
-# ---------------------------------------------------------------------------
-$interactive = -not $ExePath
+# ----------------------------------------------------------------- 交互模式
+$interactive = -not $PSBoundParameters.ContainsKey('ExePath')
 
 if ($interactive) {
-    Write-Host '=== libcfd tunnel connector installer ===' -ForegroundColor Green
-    Write-Host 'Press Enter to accept the [default]. Drag files or folders into this window to paste their path.'
+    Write-InteractiveSeparator
+    Write-Host '路径提示可直接把文件/文件夹拖进本窗口；直接回车接受 [默认值]。' -ForegroundColor DarkGray
     Write-Host ''
+}
 
-    while ($true) {
-        $ExePath = Read-DragPath 'Executable file (any name, e.g. libcfd.exe or cf_file_server.exe)'
-        if ($ExePath -and (Test-Path -LiteralPath $ExePath -PathType Leaf)) { break }
-        Write-Warning 'File not found. Type or drag the executable again.'
+if ($interactive -and -not $ExePath) {
+    $ExePath = Read-DragPath '连接器可执行文件（.exe）的完整路径'
+    if (-not $ExePath) {
+        throw '未提供可执行文件路径。'
     }
-
-    while (-not $Token -and -not $TokenFile) {
-        $raw = Read-DragPath 'Connector token: Enter to paste it, or type/drag a token file path'
-        if (-not $raw) {
-            $secure = Read-Host 'Paste the connector token (input is hidden)' -AsSecureString
-            $Token = ConvertFrom-SecureStringPlain $secure
-            if (-not $Token) { Write-Warning 'Empty token, try again.' }
+    $ExePath = [System.IO.Path]::GetFullPath($ExePath)
+    if (-not (Test-Path -LiteralPath $ExePath -PathType Leaf)) {
+        Write-Warning "找不到可执行文件：$ExePath"
+        $ExePath = Read-DragPath '请重新输入连接器可执行文件的完整路径'
+        if (-not $ExePath) {
+            throw '未提供可执行文件路径。'
         }
-        elseif (Test-Path -LiteralPath $raw -PathType Leaf) {
-            $TokenFile = $raw
-        }
-        elseif ($raw -like 'eyJ*') {
-            $Token = $raw
-        }
-        else {
-            Write-Warning "Not an existing file and not an eyJ... token: '$raw'. Try again."
+        $ExePath = [System.IO.Path]::GetFullPath($ExePath)
+        if (-not (Test-Path -LiteralPath $ExePath -PathType Leaf)) {
+            throw "可执行文件不存在: $ExePath"
         }
     }
 
+    if ((Split-Path -Leaf $ExePath) -ne 'libcfd.exe') {
+        Write-Host "使用可执行文件: $ExePath" -ForegroundColor DarkGray
+    }
+}
+
+if (-not $ExePath) {
+    throw '未提供可执行文件路径。'
+}
+
+$sourceExe = [System.IO.Path]::GetFullPath($ExePath)
+if (-not (Test-Path -LiteralPath $sourceExe -PathType Leaf)) {
+    throw "可执行文件不存在: $sourceExe"
+}
+
+# 交互模式：可选参数未给出时逐项提示并允许修改；无人值守模式保持脚本默认值。
+if ($interactive -and -not $PSBoundParameters.ContainsKey('Origin')) {
+    $Origin = Read-Host ('本地 HTTP 源站地址 [{0}]' -f $Origin)
     if (-not $Origin) {
-        $reply = Read-Host 'Local HTTP origin [http://127.0.0.1:8080]'
-        if ($reply) { $Origin = $reply }
+        $Origin = 'http://127.0.0.1:8080'
     }
+    if (-not (Test-ConnectorOrigin -Value $Origin)) {
+        throw "源站地址必须以 http:// 开头，当前值: $Origin"
+    }
+}
 
+if ($interactive -and -not $PSBoundParameters.ContainsKey('InstallDir')) {
+    $defaultDir = Split-Path -Parent $sourceExe
+    $InstallDir = Read-DragPath ('安装目录 [{0}]' -f $defaultDir)
     if (-not $InstallDir) {
-        $exeDir = Split-Path -Parent (Resolve-Path -LiteralPath $ExePath).Path
-        $reply = Read-Host "Install directory [$exeDir]"
-        $InstallDir = $exeDir
-        if ($reply) { $InstallDir = $reply }
+        $InstallDir = $defaultDir
     }
+    if ($InstallDir -notmatch '^[A-Za-z]:\\') {
+        throw "安装目录必须是 Windows 绝对路径，当前值: $InstallDir"
+    }
+    $InstallDir = [System.IO.Path]::GetFullPath($InstallDir)
 }
 
-# ---------------------------------------------------------------------------
-# Defaults and validation
-# ---------------------------------------------------------------------------
-if (-not $Origin) { $Origin = 'http://127.0.0.1:8080' }
 if (-not $InstallDir) {
-    if (-not $ExePath) { throw 'Executable path is required.' }
-    $InstallDir = Split-Path -Parent (Resolve-Path -LiteralPath $ExePath).Path
+    $InstallDir = Split-Path -Parent $sourceExe
 }
 
-if ($Token -and $TokenFile) {
-    throw 'Provide either -Token or -TokenFile, not both.'
-}
-if (-not $Token -and -not $TokenFile) {
-    throw 'Provide the connector token with -Token <string> or -TokenFile <path> (or run the script with no parameters for the interactive install).'
-}
-if ($Origin -notmatch '^http://\S+$') {
-    throw "-Origin must be a single http:// URL without spaces (got: '$Origin'). The CLI does not accept https origins."
-}
-if (-not (Test-Path -LiteralPath $ExePath -PathType Leaf)) {
-    throw "Executable not found: $ExePath"
+if ($InstallDir -notmatch '^[A-Za-z]:\\') {
+    throw "安装目录必须是 Windows 绝对路径，当前值: $InstallDir"
 }
 
-$sourceExe = (Resolve-Path -LiteralPath $ExePath).Path
-$exeName = [System.IO.Path]::GetFileName($sourceExe)
-$InstallDir = [System.IO.Path]::GetFullPath($InstallDir)
-$exeTarget = Join-Path $InstallDir $exeName
-$tokenTarget = Join-Path $InstallDir 'tunnel-token.txt'
+$exeName = Split-Path -Leaf $sourceExe
+$exeBaseName = [System.IO.Path]::GetFileNameWithoutExtension($exeName)
 
-# Task name: explicit parameter, else an existing matching task (idempotent
-# re-install), else the executable's base name.
-if (-not $TaskName) {
-    $matched = @(Get-InstalledTunnelTask -ExePathFull $exeTarget)
-    if ($matched.Count -gt 0) {
-        $TaskName = $matched[0].TaskName
+if ($interactive -and -not $PSBoundParameters.ContainsKey('TaskName')) {
+    $existingTask = Get-ScheduledTask -ErrorAction SilentlyContinue |
+        Where-Object { $_.Description -like "$TaskDescriptionPrefix*" } |
+        Where-Object {
+            $_.Actions |
+            Where-Object { $_.Execute -and ((Split-Path -Leaf $_.Execute) -ieq $exeName) } |
+            ForEach-Object { $true } |
+            Where-Object { $_ } |
+            Select-Object -First 1
+        } |
+        Select-Object -First 1
+
+    if ($existingTask) {
+        Write-Host ("检测到已安装的任务 '{0}'，将原地更新。" -f $existingTask.TaskName) -ForegroundColor DarkGray
+        $TaskName = $existingTask.TaskName
     }
     else {
-        $TaskName = [System.IO.Path]::GetFileNameWithoutExtension($sourceExe)
+        $TaskName = Read-Host ('计划任务名称 [{0}]' -f $exeBaseName)
+        if (-not $TaskName) {
+            $TaskName = $exeBaseName
+        }
+    }
+    if ($TaskName -notmatch '^[A-Za-z0-9_\-]+$') {
+        throw "计划任务名称只能包含字母、数字、'-' 和 '_'，当前值: $TaskName"
     }
 }
+
+if (-not $TaskName) {
+    $TaskName = $exeBaseName
+}
+
+# 交互模式未提供令牌来源时提示输入：回车 = 隐藏粘贴；否则按文件路径或原始令牌处理。
+if (-not $TokenFile -and -not $Token) {
+    if ($interactive) {
+        $inputValue = Read-Host '连接器令牌（回车 = 隐藏粘贴；否则输入令牌文件路径或原始 eyJ... 令牌）'
+        $inputValue = $inputValue.Trim()
+        if ($inputValue -eq '') {
+            $inputValue = [System.Runtime.InteropServices.Marshal]::PtrToStringBSTR(
+                [System.Runtime.InteropServices.Marshal]::SecureStringToBSTR((Read-Host '粘贴连接器令牌' -AsSecureString))
+            )
+        }
+        $Token = $inputValue
+    }
+    else {
+        throw '请通过 -TokenFile 或 -Token 提供连接器令牌（或去掉 -ExePath 进入交互模式）。'
+    }
+}
+
+# -TokenFile 支持任何文件名；若未给出路径而 $Token 看起来像路径，则改按文件处理。
+if (-not $TokenFile -and $Token -and (Test-Path -LiteralPath $Token -PathType Leaf)) {
+    $TokenFile = $Token
+    $Token = $null
+}
+
+if ($TokenFile) {
+    $TokenFile = [System.IO.Path]::GetFullPath($TokenFile)
+    if ($Token) {
+        Write-Warning '同时提供了 -TokenFile 与 -Token，使用 -TokenFile。'
+    }
+}
+
+if ($TokenFile) {
+    Write-Host "使用令牌文件: $TokenFile" -ForegroundColor DarkGray
+}
+elseif ($Token) {
+    if (-not (Test-TokenFileValue -Value $Token)) {
+        throw '令牌必须是原始令牌值（不是 "Bearer eyJ..."）或令牌文件路径。'
+    }
+}
+else {
+    throw '请通过 -TokenFile 或 -Token 提供连接器令牌（或去掉 -ExePath 进入交互模式）。'
+}
+
+$tokenDir = $InstallDir
 
 if ($interactive) {
-    $reply = Read-Host "Scheduled task name [$TaskName]"
-    if ($reply) { $TaskName = $reply }
-
-    $tokenSource = if ($TokenFile) { $TokenFile } else { 'pasted token' }
     Write-Host ''
-    Write-Host 'Ready to install:' -ForegroundColor Green
-    Write-Host "  Executable    : $sourceExe"
-    Write-Host "  Installs as   : $exeTarget"
-    Write-Host "  Token source  : $tokenSource (stored as $tokenTarget)"
-    Write-Host "  Origin        : $Origin"
-    Write-Host "  Task          : $TaskName (at startup, as SYSTEM)"
+    Write-Host '即将完成安装：' -ForegroundColor Cyan
+    Write-Host ("  可执行文件 : {0}" -f $sourceExe)
+    Write-Host ("  安装目录   : {0}" -f $InstallDir)
+    Write-Host ("  源站       : {0}" -f $Origin)
+    Write-Host ("  计划任务   : {0}" -f $TaskName)
+    if ($TokenFile) {
+        Write-Host ("  令牌文件   : {0}" -f $TokenFile)
+    }
+    else {
+        Write-Host '  令牌       : (已提供，将以隐藏文件保存)'
+    }
     Write-Host ''
-    $reply = Read-Host 'Proceed? [Y/n]'
-    if ($reply -and $reply -notmatch '^[yY]') {
-        Write-Host 'Aborted.' -ForegroundColor Yellow
-        return
-    }
 }
 
-# Token content: normalize (strip BOM and all whitespace).
-if ($TokenFile) {
-    if (-not (Test-Path -LiteralPath $TokenFile -PathType Leaf)) {
-        throw "Token file not found: $TokenFile"
-    }
-    $tokenContent = [System.IO.File]::ReadAllText((Resolve-Path -LiteralPath $TokenFile).Path)
-}
-else {
-    $tokenContent = $Token
-}
-$tokenContent = ($tokenContent -replace '^\uFEFF', '') -replace '\s', ''
-if (-not $tokenContent) {
-    throw 'Token is empty after normalization.'
-}
-if ($tokenContent -notlike 'eyJ*') {
-    Write-Warning 'Token does not start with "eyJ". Double-check that it is a Cloudflare connector token.'
-}
+$tokenPath = Join-Path $tokenDir $TokenFileName
+$manifestPath = Join-Path $InstallDir $ManifestFileName
+$exeTarget = Join-Path $InstallDir $exeName
+$targetExists = Test-Path -LiteralPath $exeTarget -PathType Leaf
 
-# ---------------------------------------------------------------------------
-# Files
-# ---------------------------------------------------------------------------
-Write-Step "Installing to $InstallDir"
-New-Item -ItemType Directory -Path $InstallDir -Force | Out-Null
-$exeTargetFull = [System.IO.Path]::GetFullPath($exeTarget)
-if ($sourceExe.Equals($exeTargetFull, [System.StringComparison]::OrdinalIgnoreCase)) {
-    Write-Step "Executable already in place: $exeTarget"
-}
-else {
+if ($targetExists -and $sourceExe -ne $exeTarget) {
+    Write-Host "正在更新 $exeTarget。"
     Copy-Item -LiteralPath $sourceExe -Destination $exeTarget -Force
-    Write-Step "Copied $exeName"
+}
+elseif (-not $targetExists) {
+    Write-Host "正在将 $exeName 复制到 $InstallDir。"
+    Copy-Item -LiteralPath $sourceExe -Destination $exeTarget
+}
+else {
+    Write-Host "使用安装目录中的现有文件: $exeTarget" -ForegroundColor DarkGray
 }
 
-[System.IO.File]::WriteAllText($tokenTarget, $tokenContent, $Utf8NoBom)
-& icacls.exe $tokenTarget /inheritance:r /grant:r '*S-1-5-32-544:(F)' '*S-1-5-18:(F)' | Out-Null
-if ($LASTEXITCODE -ne 0) {
-    throw "icacls failed with exit code $LASTEXITCODE; secure the token file manually before use."
+Write-Host "正在写入 $tokenPath（仅 SYSTEM 与 Administrators 可访问）。"
+if ($TokenFile) {
+    $tokenValue = [System.IO.File]::ReadAllText($TokenFile).Trim([char[]]@("`r", "`n", " ", "`t", [char]0xFEFF))
+    if (-not $tokenValue) {
+        throw "令牌文件为空: $TokenFile"
+    }
 }
-Write-Step "Token stored at $tokenTarget (readable by SYSTEM and Administrators only)"
-
-# ---------------------------------------------------------------------------
-# Scheduled task (console app, so a task instead of a Windows service)
-# ---------------------------------------------------------------------------
-$argument = '--token-file "{0}" --origin {1}' -f $tokenTarget, $Origin
-$action = New-ScheduledTaskAction -Execute $exeTarget -Argument $argument -WorkingDirectory $InstallDir
-$trigger = New-ScheduledTaskTrigger -AtStartup
-$principal = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest
-$settings = New-ScheduledTaskSettingsSet `
-    -AllowStartIfOnBatteries `
-    -DontStopIfGoingOnBatteries `
-    -ExecutionTimeLimit ([TimeSpan]::Zero) `
-    -RestartCount 3 `
-    -RestartInterval (New-TimeSpan -Minutes 1) `
-    -Hidden
-Register-ScheduledTask `
-    -TaskName $TaskName `
-    -Action $action `
-    -Trigger $trigger `
-    -Principal $principal `
-    -Settings $settings `
-    -Description $TaskDescription `
-    -Force | Out-Null
-Write-Step "Scheduled task '$TaskName' registered (starts at system boot as SYSTEM)"
-
-# Install manifest for later inspection / troubleshooting.
-$manifest = [ordered]@{
-    exe         = $exeTarget
-    tokenFile   = $tokenTarget
-    origin      = $Origin
-    taskName    = $TaskName
-    installedAt = (Get-Date).ToString('s')
-}
-[System.IO.File]::WriteAllText((Join-Path $InstallDir $ManifestName), ($manifest | ConvertTo-Json), $Utf8NoBom)
-
-# ---------------------------------------------------------------------------
-# Start and verify
-# ---------------------------------------------------------------------------
-if ($NoStart) {
-    Write-Step 'Installed (not started, -NoStart given).'
-    Write-Host "Start it with:  Start-ScheduledTask -TaskName '$TaskName'"
-    return
+else {
+    $tokenValue = $Token.Trim()
 }
 
+if (-not $tokenValue) {
+    throw '连接器令牌不能为空。'
+}
+
+$utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+[System.IO.File]::WriteAllText($tokenPath, $tokenValue, $utf8NoBom)
+
+try {
+    icacls.exe $tokenPath /inheritance:r /grant:r "*S-1-5-32-544:(F)" "*S-1-5-18:(F)" | Out-Null
+    Write-Host '已限制令牌文件访问权限：SYSTEM 与 Administrators。' -ForegroundColor DarkGray
+}
+catch {
+    Write-Warning "icacls 执行失败，请手动检查 $tokenPath 的 ACL。"
+}
+
+try {
+    $action = New-ScheduledTaskAction -Execute $exeTarget -Argument "--token-file `"$tokenPath`" --origin $Origin" -WorkingDirectory $InstallDir
+    $trigger = New-ScheduledTaskTrigger -AtStartup
+    $principal = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest
+    $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -MultipleInstances IgnoreNew -ExecutionTimeLimit ([TimeSpan]::Zero) -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1) -Hidden
+
+    $existingTask = Get-ScheduledTask -ErrorAction SilentlyContinue |
+        Where-Object { $_.Description -like "$TaskDescriptionPrefix*" } |
+        Where-Object {
+            $_.Actions |
+            Where-Object { $_.Execute -and ((Split-Path -Leaf $_.Execute) -ieq $exeName) } |
+            ForEach-Object { $true } |
+            Where-Object { $_ } |
+            Select-Object -First 1
+        } |
+        Select-Object -First 1
+
+    if (-not $existingTask) {
+        Write-Host "正在注册计划任务 $TaskName（系统启动时以 SYSTEM 身份运行）。"
+        Register-ScheduledTask -TaskName $TaskName -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Description $TaskDescription | Out-Null
+    }
+    else {
+        Write-Host "计划任务已存在：原地更新 $($existingTask.TaskName)。"
+        if ($existingTask.TaskName -ne $TaskName) {
+            Unregister-ScheduledTask -TaskName $existingTask.TaskName -TaskPath $existingTask.TaskPath -Confirm:$false
+        }
+        Set-ScheduledTask -TaskName $TaskName -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Description $TaskDescription | Out-Null
+        $TaskName = $existingTask.TaskName
+    }
+}
+catch {
+    throw "注册计划任务 '$TaskName' 失败: $($_.Exception.Message)"
+}
+
+if (Get-ProcessListByExePath -ExePath $exeTarget | Where-Object { $_ }) {
+    Write-Host "正在重启现有连接器进程以应用新配置。" -ForegroundColor Yellow
+    Stop-ConnectorProcessesByExePath -ExePath $exeTarget
+}
+
+Write-Host "正在启动 $TaskName。"
 Start-ScheduledTask -TaskName $TaskName
 Start-Sleep -Seconds 3
 
-$state = (Get-ScheduledTask -TaskName $TaskName).State
-$info = Get-ScheduledTask -TaskName $TaskName | Get-ScheduledTaskInfo
-if ($state -eq 'Running') {
-    Write-Step 'Connector is running.'
+$task = Get-ScheduledTask -TaskName $TaskName
+if ($task.State -ne 'Running') {
+    $lastTaskResult = $null
+    if (Get-Command Get-ScheduledTaskInfo -ErrorAction SilentlyContinue) {
+        $lastTaskResult = (Get-ScheduledTaskInfo -TaskName $TaskName).LastTaskResult
+    }
+
+    if (Wait-ForConnectorProcesses -ExePath $exeTarget -TimeoutSeconds 30) {
+        Write-Host '连接器进程已运行。' -ForegroundColor Green
+    }
+    else {
+        $hint = ''
+        if ($null -ne $lastTaskResult) {
+            $hint = " LastTaskResult=0x$('{0:X8}' -f [uint32]$lastTaskResult)."
+        }
+        throw "连接器启动失败。$hint 请检查令牌、源站配置，以及 $Origin 是否可达。"
+    }
 }
 else {
-    $code = $info.LastTaskResult
-    Write-Warning "Task state is '$state' instead of 'Running'. LastTaskResult=$code (0x$('{0:X8}' -f $code))."
-    Write-Warning 'Run the connector interactively to see the error:'
-    Write-Warning "  $exeTarget --token-file `"$tokenTarget`" --origin $Origin"
+    Write-Host '连接器进程正在运行。' -ForegroundColor Green
+}
+
+try {
+    $manifest = [ordered]@{
+        exe       = $exeTarget
+        tokenFile = $tokenPath
+        origin    = $Origin
+        taskName  = $TaskName
+        installedAt = (Get-Date).ToString('o')
+    }
+    [System.IO.File]::WriteAllText($manifestPath, ($manifest | ConvertTo-Json), $utf8NoBom)
+    Write-Host "已写入安装清单: $manifestPath" -ForegroundColor DarkGray
+}
+catch {
+    Write-Warning "无法写入安装清单 $manifestPath。"
 }
 
 Write-Host ''
-Write-Host 'Summary' -ForegroundColor Green
-Write-Host "  Executable : $exeTarget"
-Write-Host "  Token file : $tokenTarget"
-Write-Host "  Origin     : $Origin"
-Write-Host "  Task       : $TaskName (at startup, restarts up to 3 times)"
-Write-Host "  Manifest   : $(Join-Path $InstallDir $ManifestName)"
-Write-Host "  Logs       : run manually with RUST_LOG=debug to see tracing output"
-Write-Host "  Uninstall  : .\install-windows.ps1 -Uninstall"
+Write-Host '安装完成。' -ForegroundColor Green
+Write-Host '连接器将以开机自启方式运行，退出码 2 时自动重启。'
+if ($TokenFile) {
+    Write-Host "令牌保存在 $tokenPath（ACL 仅 SYSTEM/Administrators，UTF-8 无 BOM）。"
+}
+else {
+    Write-Host "令牌保存在 $tokenPath（ACL 仅 SYSTEM/Administrators，UTF-8 无 BOM，未出现在命令行）。"
+}
+Write-Host "连接器进程: $exeTarget --token-file `"$tokenPath`" --origin $Origin"
+Write-Host '如需卸载：运行 install-windows.ps1 -Uninstall'
