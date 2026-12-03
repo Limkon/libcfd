@@ -99,20 +99,24 @@ The workflow builds the Windows x64 executable and publishes it as the `libcfd-w
 
 ### Auto-start install script
 
-`install-windows.ps1` is the `libcfd.exe` counterpart of `cloudflared service install`: it copies the executable to `Program Files\libcfd`, stores the connector token in an ACL-restricted file (SYSTEM and Administrators only, never on a command line), registers a scheduled task that starts the connector at system boot as SYSTEM with automatic restart, and starts it immediately. Run it from an elevated 64-bit PowerShell:
+`install-windows.ps1` is the counterpart of `cloudflared service install`. Run it with **no parameters** from an elevated 64-bit PowerShell for an interactive install: it prompts for everything, accepts paths typed or **dragged into the window**, and the executable may have **any file name** (`libcfd.exe`, `cf_file_server.exe`, ...). It stores the connector token in an ACL-restricted file (SYSTEM and Administrators only, never on a command line), registers a scheduled task that starts the connector at system boot as SYSTEM with automatic restart, writes an `install-manifest.json`, and starts it immediately:
 
 ```powershell
 Set-ExecutionPolicy -Scope Process Bypass -Force
 
-# token from a file (preferred) or inline
-.\install-windows.ps1 -ExePath .\libcfd.exe -TokenFile .\tunnel-token.txt -Origin http://127.0.0.1:8080
-.\install-windows.ps1 -ExePath .\libcfd.exe -Token 'eyJhIjoi...'
+# interactive: prompts for exe path, token (paste or file), origin, dir, task name
+.\install-windows.ps1
 
-# verify, stop, or remove
-Start-ScheduledTask -TaskName libcfd-tunnel
-Stop-ScheduledTask -TaskName libcfd-tunnel
+# unattended: supplying -ExePath disables all prompts
+.\install-windows.ps1 -ExePath 'C:\apps\cf_file_server.exe' -TokenFile 'C:\apps\my-token.txt' -Origin http://127.0.0.1:3000
+
+# verify, stop, or remove (uninstall detects installed tasks automatically)
+Get-ScheduledTask | Where-Object TaskName -like 'cf_file_server*'
+Stop-ScheduledTask -TaskName cf_file_server
 .\install-windows.ps1 -Uninstall
 ```
+
+Defaults: install directory = the executable's directory, task name = the executable's base name (or the existing matching task on re-install), origin = `http://127.0.0.1:8080`.
 
 ## Writing origins
 
