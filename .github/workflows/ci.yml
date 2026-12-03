@@ -28,6 +28,8 @@ jobs:
           if [ "$check_status" -ne 0 ]; then
             cargo fmt --all
             git diff > fmt.patch
+            encoded=$(awk 'BEGIN{ORS=""} NR>1{printf "%0A"} {printf "%s", $0}' fmt-check.log)
+            printf '::error title=cargo fmt --check::%s\n' "$encoded"
           fi
           exit "$check_status"
       - name: Upload formatting diagnostics
@@ -55,9 +57,10 @@ jobs:
           set +e
           nix flake check -L > nix-check.log 2>&1
           check_status=$?
-          grep -E 'error|Error|Diff in|^[-+]' nix-check.log | tail -n 40 | while IFS= read -r line; do
-            printf '::error::%s\n' "$line"
-          done
+          grep -E 'Diff in|error|Error|warning:|libcfd-validation> [-+]' nix-check.log | tail -c 30000 > nix-errors.txt
+          cat nix-errors.txt
+          encoded=$(awk 'BEGIN{ORS=""} NR>1{printf "%0A"} {printf "%s", $0}' nix-errors.txt)
+          printf '::error title=nix flake check::%s\n' "$encoded"
           exit "$check_status"
       - name: Upload validation log
         if: always()
