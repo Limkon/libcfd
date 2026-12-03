@@ -3,7 +3,7 @@ name = "libcfd-cli"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "A lightweight Windows CLI for named libcfd tunnels"
+description = "A lightweight CLI for named libcfd tunnels"
 repository.workspace = true
 
 [[bin]]

@@ -1,0 +1,72 @@
+name: Linux CLI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          submodules: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-gnu
+      - name: Build Linux x64 binary
+        shell: bash
+        run: |
+          set +e
+          cargo build --locked --release --package libcfd-cli --target x86_64-unknown-linux-gnu > cargo-build.log 2>&1
+          check_status=$?
+          emit_chunks() {
+            local title="$1" file="$2" max_chunks="$3"
+            local size off idx total chunk
+            size=$(wc -c < "$file")
+            off=0
+            idx=0
+            total=$(( (size + 3999) / 4000 ))
+            [ "$total" -lt 1 ] && total=1
+            while [ "$off" -lt "$size" ] && [ "$idx" -lt "$max_chunks" ]; do
+              chunk=$(dd if="$file" bs=1 skip="$off" count=4000 2>/dev/null | sed ':a;N;$!ba;s/\n/%0A/g')
+              printf '::error title=%s %d/%d::%s\n' "$title" "$((idx + 1))" "$total" "$chunk"
+              off=$((off + 4000))
+              idx=$((idx + 1))
+            done
+          }
+          if [ "$check_status" -ne 0 ]; then
+            printf '::notice title=cargo-build.log size::%s bytes\n' "$(wc -c < cargo-build.log)"
+            tail -c 16000 cargo-build.log > build-tail.txt
+            emit_chunks "linux build" build-tail.txt 4
+          else
+            tail -20 cargo-build.log
+          fi
+          exit "$check_status"
+      - name: Stage package files
+        shell: bash
+        run: |
+          mkdir -p package
+          tar -czf package/libcfd-linux-x64.tar.gz -C target/x86_64-unknown-linux-gnu/release libcfd
+      - name: Upload Linux x64 artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: libcfd-linux-x64
+          path: package/
+          if-no-files-found: error
+          retention-days: 14
+      - name: Upload build diagnostics
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: linux-build-diagnostics
+          path: |
+            cargo-build.log
+            Cargo.lock
+          if-no-files-found: warn
+          retention-days: 7

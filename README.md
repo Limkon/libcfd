@@ -4,7 +4,7 @@
 [![docs.rs](https://img.shields.io/docsrs/libcfd)](https://docs.rs/libcfd)
 [![license](https://img.shields.io/crates/l/libcfd.svg)](LICENSE)
 
-A Cloudflare Tunnel client library, with an optional lightweight Windows CLI.
+A Cloudflare Tunnel client library, with an optional lightweight CLI for Windows and Linux x64.
 
 The library connects to the Cloudflare edge and serves tunnel traffic through handlers in your own process, so you don't need to run `cloudflared` alongside your application. The CLI is a minimal named-tunnel runner for forwarding HTTP and WebSocket traffic to a local HTTP origin over HTTP/2.
 
@@ -86,16 +86,22 @@ More complete programs are in [`crates/libcfd/examples`](crates/libcfd/examples)
 cargo run -p libcfd --example quick_tunnel
 ```
 
-## Windows CLI
+## CLI
 
 The lightweight CLI uses named tunnels and the HTTP/2 edge transport. It forwards HTTP requests and WebSocket upgrades to one local HTTP origin and reconnects automatically. Provide the dashboard connector token in a text file; it is never placed in shell history or process arguments.
 
 ```powershell
-# Download libcfd.exe from the libcfd-windows-x64 artifact in the Windows CLI workflow.
+# Windows: download libcfd.exe from the libcfd-windows-x64 artifact in the Windows CLI workflow.
 .\libcfd.exe --token-file .\tunnel-token.txt --origin http://127.0.0.1:8080
 ```
 
-The workflow builds the Windows x64 executable and publishes it as the `libcfd-windows-x64` artifact (retained for 14 days); the artifact also contains `install-windows.ps1`. The CLI does not enable QUIC, quick tunnels, TCP origins, credentials JSON files, or axum integration. Use the Rust library for those features.
+```bash
+# Linux: download libcfd-linux-x64.tar.gz from the libcfd-linux-x64 artifact in the Linux CLI workflow.
+tar -xzf libcfd-linux-x64.tar.gz
+./libcfd --token-file ./tunnel-token.txt --origin http://127.0.0.1:8080
+```
+
+The workflows build the Windows x64 executable and publish it as the `libcfd-windows-x64` artifact (retained for 14 days; it also contains `install-windows.ps1`), and the Linux x64 binary as the `libcfd-linux-x64` artifact (a gzipped tarball, also retained for 14 days). The CLI does not enable QUIC, quick tunnels, TCP origins, credentials JSON files, or axum integration. Use the Rust library for those features.
 
 ### Auto-start install script
 
