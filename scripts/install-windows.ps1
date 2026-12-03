@@ -83,6 +83,8 @@ param(
 
 $ErrorActionPreference = 'Stop'
 
+# Normalize once so the scheduled task always gets an absolute executable path.
+$InstallDir = [System.IO.Path]::GetFullPath($InstallDir)
 $exeTarget = Join-Path $InstallDir 'libcfd.exe'
 $tokenTarget = Join-Path $InstallDir 'tunnel-token.txt'
 
@@ -162,7 +164,13 @@ if ($tokenContent -notlike 'eyJ*') {
 # ---------------------------------------------------------------------------
 Write-Step "Installing to $InstallDir"
 New-Item -ItemType Directory -Path $InstallDir -Force | Out-Null
-Copy-Item -LiteralPath $sourceExe -Destination $exeTarget -Force
+$exeTargetFull = [System.IO.Path]::GetFullPath($exeTarget)
+if ($sourceExe.Equals($exeTargetFull, [System.StringComparison]::OrdinalIgnoreCase)) {
+    Write-Step "Executable already in place: $exeTarget"
+}
+else {
+    Copy-Item -LiteralPath $sourceExe -Destination $exeTarget -Force
+}
 
 # Write the token without a BOM; the CLI reads it as UTF-8 and trims it.
 $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
