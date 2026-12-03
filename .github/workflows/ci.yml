@@ -95,19 +95,21 @@ jobs:
               idx=$((idx + 1))
             done
           }
-          printf '::notice title=nix-check.log::size=%s diffin=%s errorcol=%s status=%s\n' \
-            "$(wc -c < nix-check.log)" \
-            "$(grep -c 'Diff in' nix-check.log)" \
-            "$(grep -c 'error:' nix-check.log)" \
-            "$check_status"
-          head -c 4000 nix-check.log > nix-head.txt
-          emit_chunks "nix head" nix-head.txt 1
-          grep 'Diff in' nix-check.log | head -c 4000 > nix-diffs.txt
-          if [ -s nix-diffs.txt ]; then
-            emit_chunks "nix diffs" nix-diffs.txt 1
+          if [ "$check_status" -ne 0 ]; then
+            printf '::notice title=nix-check.log::size=%s diffin=%s errorcol=%s status=%s\n' \
+              "$(wc -c < nix-check.log)" \
+              "$(grep -c 'Diff in' nix-check.log)" \
+              "$(grep -c 'error:' nix-check.log)" \
+              "$check_status"
+            head -c 4000 nix-check.log > nix-head.txt
+            emit_chunks "nix head" nix-head.txt 1
+            grep 'Diff in' nix-check.log | head -c 4000 > nix-diffs.txt
+            if [ -s nix-diffs.txt ]; then
+              emit_chunks "nix diffs" nix-diffs.txt 1
+            fi
+            tail -c 8000 nix-check.log > nix-tail.txt
+            emit_chunks "nix tail" nix-tail.txt 2
           fi
-          tail -c 8000 nix-check.log > nix-tail.txt
-          emit_chunks "nix tail" nix-tail.txt 2
           exit "$check_status"
       - name: Upload validation log
         if: always()
