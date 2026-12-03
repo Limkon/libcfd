@@ -28,8 +28,31 @@ jobs:
           if [ "$check_status" -ne 0 ]; then
             cargo fmt --all
             git diff > fmt.patch
-            encoded=$(awk 'BEGIN{ORS=""} NR>1{printf "%0A"} {printf "%s", $0}' fmt-check.log)
-            printf '::error title=cargo fmt --check::%s\n' "$encoded"
+            emit_chunks() {
+              local title="$1" file="$2" max_chunks="$3"
+              local size off idx total chunk
+              size=$(wc -c < "$file")
+              off=0
+              idx=0
+              total=$(( (size + 3999) / 4000 ))
+              [ "$total" -lt 1 ] && total=1
+              while [ "$off" -lt "$size" ] && [ "$idx" -lt "$max_chunks" ]; do
+                chunk=$(dd if="$file" bs=1 skip="$off" count=4000 2>/dev/null | sed ':a;N;$!ba;s/\n/%0A/g')
+                printf '::error title=%s %d/%d::%s\n' "$title" "$((idx + 1))" "$total" "$chunk"
+                off=$((off + 4000))
+                idx=$((idx + 1))
+              done
+            }
+            printf '::notice title=fmt.patch size::%s bytes\n' "$(wc -c < fmt.patch)"
+            emit_chunks "fmt.patch" fmt.patch 8
+            fsize=$(wc -c < fmt-check.log)
+            printf '::notice title=fmt-check.log size::%s bytes\n' "$fsize"
+            if [ "$fsize" -le 4000 ]; then
+              enc=$(sed ':a;N;$!ba;s/\n/%0A/g' fmt-check.log)
+              printf '::error title=fmt-check.log::%s\n' "$enc"
+            else
+              emit_chunks "fmt-check.log" fmt-check.log 4
+            fi
           fi
           exit "$check_status"
       - name: Upload formatting diagnostics
@@ -57,10 +80,34 @@ jobs:
           set +e
           nix flake check -L > nix-check.log 2>&1
           check_status=$?
-          grep -E 'Diff in|error|Error|warning:|libcfd-validation> [-+]' nix-check.log | tail -c 30000 > nix-errors.txt
-          cat nix-errors.txt
-          encoded=$(awk 'BEGIN{ORS=""} NR>1{printf "%0A"} {printf "%s", $0}' nix-errors.txt)
-          printf '::error title=nix flake check::%s\n' "$encoded"
+          emit_chunks() {
+            local title="$1" file="$2" max_chunks="$3"
+            local size off idx total chunk
+            size=$(wc -c < "$file")
+            off=0
+            idx=0
+            total=$(( (size + 3999) / 4000 ))
+            [ "$total" -lt 1 ] && total=1
+            while [ "$off" -lt "$size" ] && [ "$idx" -lt "$max_chunks" ]; do
+              chunk=$(dd if="$file" bs=1 skip="$off" count=4000 2>/dev/null | sed ':a;N;$!ba;s/\n/%0A/g')
+              printf '::error title=%s %d/%d::%s\n' "$title" "$((idx + 1))" "$total" "$chunk"
+              off=$((off + 4000))
+              idx=$((idx + 1))
+            done
+          }
+          printf '::notice title=nix-check.log::size=%s diffin=%s errorcol=%s status=%s\n' \
+            "$(wc -c < nix-check.log)" \
+            "$(grep -c 'Diff in' nix-check.log)" \
+            "$(grep -c 'error:' nix-check.log)" \
+            "$check_status"
+          head -c 4000 nix-check.log > nix-head.txt
+          emit_chunks "nix head" nix-head.txt 1
+          grep 'Diff in' nix-check.log | head -c 4000 > nix-diffs.txt
+          if [ -s nix-diffs.txt ]; then
+            emit_chunks "nix diffs" nix-diffs.txt 1
+          fi
+          tail -c 8000 nix-check.log > nix-tail.txt
+          emit_chunks "nix tail" nix-tail.txt 2
           exit "$check_status"
       - name: Upload validation log
         if: always()

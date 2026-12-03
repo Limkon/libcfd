@@ -22,19 +22,20 @@ jobs:
       - name: Build Windows x64 executable
         shell: pwsh
         run: |
-          cargo build --release --package libcfd-cli --target x86_64-pc-windows-msvc *> cargo-build.log
+          cargo build --locked --release --package libcfd-cli --target x86_64-pc-windows-msvc *> cargo-build.log
           $buildExitCode = $LASTEXITCODE
           if ($buildExitCode -ne 0) {
-            $lines = Get-Content cargo-build.log -Tail 400
-            $encoded = ($lines -join "`n") -replace "`n", "%0A"
-            Write-Output "::error title=windows build::$encoded"
+            $text = (Get-Content cargo-build.log -Tail 600) -join "`n"
+            $total = [Math]::Ceiling($text.Length / 4000)
+            Write-Output "::notice title=cargo-build.log::$($text.Length) chars, $total chunks"
+            $chunkCount = [Math]::Min($total, 8)
+            for ($i = 0; $i -lt $chunkCount; $i++) {
+              $part = $text.Substring($i * 4000, [Math]::Min(4000, $text.Length - $i * 4000))
+              $enc = $part -replace "`n", "%0A"
+              Write-Output "::error title=windows build $($i + 1)/$total::$enc"
+            }
           } else {
             Get-Content cargo-build.log -Tail 20
-          }
-          $lockDiff = (git diff -- Cargo.lock) -join "`n"
-          if ($lockDiff) {
-            $encodedLock = $lockDiff -replace "`n", "%0A"
-            Write-Output "::notice title=Cargo.lock delta::$encodedLock"
           }
           exit $buildExitCode
       - name: Upload Windows x64 artifact
