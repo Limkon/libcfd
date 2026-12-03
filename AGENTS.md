@@ -1,6 +1,6 @@
 # libcfd
 
-A Rust library port of the Cloudflare Tunnel client. Consumers create tunnels, connect to the edge, and serve origin traffic through their own handlers. Not a CLI or daemon. Its public API is runtime-neutral, but built-in network execution requires a consumer-provided Tokio runtime with I/O and time enabled; consumers own asynchronous origin scheduling.
+A Rust library port of the Cloudflare Tunnel client, with an optional lightweight Windows CLI in `crates/libcfd-cli`. Library consumers create tunnels, connect to the edge, and serve origin traffic through their own handlers. Its public API is runtime-neutral, but built-in network execution requires a consumer-provided Tokio runtime with I/O and time enabled; consumers own asynchronous origin scheduling.
 
 The `research/cloudflared/` checkout is the behavioral and protocol reference. Treat it as read-only and never copy its source into this workspace; implement behavior independently in Rust.
 

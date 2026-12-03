@@ -697,6 +697,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "libcfd-cli"
+version = "0.3.1"
+dependencies = [
+ "bytes",
+ "futures-util",
+ "http",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "libcfd",
+ "serde_json",
+ "tokio",
+ "tokio-util",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "libcfd-rpc"
 version = "0.3.1"
 dependencies = [

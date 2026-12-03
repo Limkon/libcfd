@@ -1,0 +1,24 @@
+[package]
+name = "libcfd-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "A lightweight Windows CLI for named libcfd tunnels"
+repository.workspace = true
+
+[[bin]]
+name = "libcfd"
+path = "src/main.rs"
+
+[dependencies]
+bytes = "1"
+futures-util = "0.3"
+http = "1.5"
+http-body-util = "0.1"
+hyper = { version = "1", default-features = false, features = ["client", "http1"] }
+hyper-util = { version = "0.1", default-features = false, features = ["tokio"] }
+libcfd = { path = "../libcfd", version = "0.3.1", default-features = false, features = ["named-tunnel", "h2-edge"] }
+serde_json = "1.0"
+tokio = { version = "1.53", features = ["macros", "net", "rt-multi-thread", "signal", "io-util"] }
+tokio-util = { version = "0.7", features = ["compat", "io"] }
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }

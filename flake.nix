@@ -23,6 +23,7 @@
             relative = lib.removePrefix "${self}/" (toString path);
             inSourceTree = lib.any (root: relative == root || lib.hasPrefix "${root}/" relative) [
               "crates/libcfd"
+              "crates/libcfd-cli"
               "crates/libcfd-rpc"
             ];
             safePath = lib.all (

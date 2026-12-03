@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/libcfd", "crates/libcfd-rpc"]
+members = ["crates/libcfd", "crates/libcfd-rpc", "crates/libcfd-cli"]
 default-members = ["crates/libcfd"]
 resolver = "3"
 
