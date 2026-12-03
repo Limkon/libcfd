@@ -76,7 +76,10 @@ struct HttpProxy {
 
 impl HttpProxy {
     fn target_path(&self, request: &Request) -> String {
-        let origin: http::Uri = self.origin.parse().expect("origin URL validated at startup");
+        let origin: http::Uri = self
+            .origin
+            .parse()
+            .expect("origin URL validated at startup");
         let prefix = origin.path().trim_end_matches('/');
         let path = request
             .uri
@@ -147,7 +150,11 @@ impl HttpOrigin for HttpProxy {
             }
             let body = upstream_body.into_data_stream().map_err(io::Error::other);
             let body = StreamReader::new(body).compat();
-            respond.send(Response::new(parts.status, headers, Body::from_reader(body)));
+            respond.send(Response::new(
+                parts.status,
+                headers,
+                Body::from_reader(body),
+            ));
         });
     }
 }
@@ -197,7 +204,10 @@ async fn open_websocket(origin: &str, request: Request) -> Result<WebSocketConne
         .uri
         .path_and_query()
         .map_or("/", http::uri::PathAndQuery::as_str);
-    let mut handshake = format!("{} {path} HTTP/1.1\r\nHost: {authority}\r\n", request.method);
+    let mut handshake = format!(
+        "{} {path} HTTP/1.1\r\nHost: {authority}\r\n",
+        request.method
+    );
     for (name, value) in &request.headers {
         if *name == HOST || *name == CONNECTION || *name == UPGRADE {
             continue;
@@ -245,7 +255,9 @@ async fn open_websocket(origin: &str, request: Request) -> Result<WebSocketConne
         .parse::<u16>()
         .map_err(|error| format!("invalid websocket origin status: {error}"))?;
     if status != 101 {
-        return Err(format!("websocket origin rejected upgrade with HTTP {status}"));
+        return Err(format!(
+            "websocket origin rejected upgrade with HTTP {status}"
+        ));
     }
     let mut headers = http::HeaderMap::new();
     for line in lines {
