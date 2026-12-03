@@ -8,6 +8,39 @@ permissions:
   contents: read
 
 jobs:
+  fmt:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          submodules: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+      - name: Check formatting
+        shell: bash
+        run: |
+          set +e
+          cargo fmt --all --check > fmt-check.log 2>&1
+          check_status=$?
+          cat fmt-check.log
+          if [ "$check_status" -ne 0 ]; then
+            cargo fmt --all
+            git diff > fmt.patch
+          fi
+          exit "$check_status"
+      - name: Upload formatting diagnostics
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: fmt-patch
+          path: |
+            fmt-check.log
+            fmt.patch
+          if-no-files-found: warn
+          retention-days: 7
+
   validation:
     runs-on: ubuntu-latest
     steps:
@@ -26,3 +59,11 @@ jobs:
             printf '::error::%s\n' "$line"
           done
           exit "$check_status"
+      - name: Upload validation log
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: nix-check-log
+          path: nix-check.log
+          if-no-files-found: warn
+          retention-days: 7

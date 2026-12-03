@@ -3,10 +3,9 @@ use std::error::Error;
 use std::io;
 use std::sync::Arc;
 
-use bytes::Bytes;
 use futures_util::TryStreamExt;
 use http::header::{CONNECTION, HOST, UPGRADE};
-use http_body_util::{BodyExt, StreamBody, combinators::UnsyncBoxBody};
+use http_body_util::{BodyExt, StreamBody};
 use hyper::body::Frame;
 use hyper_util::rt::TokioIo;
 use libcfd::{
@@ -71,8 +70,6 @@ fn validate_origin(origin: &str) -> Result<(), String> {
     Ok(())
 }
 
-type OutgoingBody = UnsyncBoxBody<Bytes, io::Error>;
-
 struct HttpProxy {
     origin: Arc<str>,
 }
@@ -116,9 +113,8 @@ impl HttpOrigin for HttpProxy {
                 }
             });
 
-            let body = ReaderStream::new(request.body.compat())
-                .map_ok(Frame::data)
-                .boxed_unsync();
+            let stream = ReaderStream::new(request.body.compat()).map_ok(Frame::data);
+            let body = StreamBody::new(stream);
             let mut builder = hyper::Request::builder()
                 .method(request.method)
                 .uri(target_path)
@@ -149,9 +145,7 @@ impl HttpOrigin for HttpProxy {
                     headers.append(name.clone(), value.clone());
                 }
             }
-            let body = upstream_body
-                .into_data_stream()
-                .map_err(io::Error::other);
+            let body = upstream_body.into_data_stream().map_err(io::Error::other);
             let body = StreamReader::new(body).compat();
             respond.send(Response::new(parts.status, headers, Body::from_reader(body)));
         });
@@ -270,7 +264,7 @@ async fn open_websocket(origin: &str, request: Request) -> Result<WebSocketConne
             headers,
             Body::empty(),
         ),
-        origin: Stream::from_io(socket),
+        origin: Stream::from_io(socket.compat()),
     })
 }
 

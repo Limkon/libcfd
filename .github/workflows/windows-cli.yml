@@ -38,3 +38,13 @@ jobs:
           path: target/x86_64-pc-windows-msvc/release/libcfd.exe
           if-no-files-found: error
           retention-days: 14
+      - name: Upload build diagnostics
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: windows-build-diagnostics
+          path: |
+            cargo-build.log
+            Cargo.lock
+          if-no-files-found: warn
+          retention-days: 7
