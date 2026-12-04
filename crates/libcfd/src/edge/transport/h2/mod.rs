@@ -64,7 +64,10 @@ fn enable_keepalive(tcp: &TcpStream) {
         .with_interval(Duration::from_secs(10))
         .with_retries(3);
     if let Err(error) = SockRef::from(tcp).set_tcp_keepalive(&keepalive) {
-        tracing::warn!(?error, "failed to enable TCP keepalive on the edge connection");
+        tracing::warn!(
+            ?error,
+            "failed to enable TCP keepalive on the edge connection"
+        );
     }
 }
 
