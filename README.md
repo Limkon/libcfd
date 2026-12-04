@@ -105,20 +105,25 @@ The workflows build the Windows x64 executable and publish it as the `libcfd-win
 
 ### Auto-start install script
 
-`install-windows.ps1` is the counterpart of `cloudflared service install` (its interactive prompts are in Simplified Chinese). Run it with **no parameters** from an elevated 64-bit PowerShell for an interactive install: it prompts for everything, accepts paths typed or **dragged into the window**, and the executable may have **any file name** (`libcfd.exe`, `cf_file_server.exe`, ...). It stores the connector token in an ACL-restricted file (SYSTEM and Administrators only, never on a command line), registers a scheduled task that starts the connector at system boot as SYSTEM with automatic restart, writes an `install-manifest.json`, and starts it immediately:
+`install-windows.ps1` is the counterpart of `cloudflared service install` (its interactive text is Simplified Chinese). Run it with **no parameters** from an elevated 64-bit PowerShell to open the management menu:
+
+- `[1]` interactive install / upgrade — prompts for everything, accepts paths typed or **dragged into the window**, executable may have **any file name** (`libcfd.exe`, `cf_file_server.exe`, ...)
+- `[2]` restart the connector — stops the scheduled task and any lingering processes, starts it again, and verifies it comes back up
+- `[3]` uninstall — detects installed tasks automatically
+- `[4]` exit
+
+Installation stores the connector token in an ACL-restricted file (SYSTEM and Administrators only, never on a command line), registers a scheduled task that starts the connector at system boot as SYSTEM with automatic restart, writes an `install-manifest.json`, and starts it immediately:
 
 ```powershell
 Set-ExecutionPolicy -Scope Process Bypass -Force
 
-# interactive: prompts for exe path, token (paste or file), origin, dir, task name
+# interactive: management menu, then step-by-step prompts (drag & drop supported)
 .\install-windows.ps1
 
 # unattended: supplying -ExePath disables all prompts
 .\install-windows.ps1 -ExePath 'C:\apps\cf_file_server.exe' -TokenFile 'C:\apps\my-token.txt' -Origin http://127.0.0.1:3000
 
-# verify, stop, or remove (uninstall detects installed tasks automatically)
-Get-ScheduledTask | Where-Object TaskName -like 'cf_file_server*'
-Stop-ScheduledTask -TaskName cf_file_server
+# direct uninstall without the menu
 .\install-windows.ps1 -Uninstall
 ```
 

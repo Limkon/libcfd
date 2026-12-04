@@ -1,14 +1,21 @@
 //! Reconnect delay computation, mirroring cloudflared's
-//! `retry.BackoffHandler`: a random value in `[0, base * 2^retries)`.
+//! `retry.BackoffHandler`: a random value in `[0, base * 2^retries)`,
+//! capped so a prolonged outage cannot leave the connector sleeping for
+//! hours after the network has recovered.
 
 use std::time::Duration;
+
+/// The reconnect delay never exceeds this, keeping recovery after an
+/// outage prompt: the connector retries at least every 30 seconds.
+const MAX_RETRY_DELAY: Duration = Duration::from_secs(30);
 
 /// The reconnect delay for a failed attempt.
 pub(crate) fn retry_delay(retries: u32, base: Duration) -> Duration {
     let exponent = retries.min(30);
     let maximum_nanos = (base.as_nanos() as u64)
         .saturating_mul(1u64 << exponent)
-        .min(1u64 << 62);
+        .min(1u64 << 62)
+        .min(MAX_RETRY_DELAY.as_nanos() as u64);
     if maximum_nanos == 0 {
         return Duration::ZERO;
     }
@@ -31,6 +38,18 @@ mod tests {
             assert!(
                 delay <= maximum,
                 "retries={retries} delay={delay:?} maximum={maximum:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn retry_delay_is_capped_at_thirty_seconds() {
+        let base = Duration::from_secs(1);
+        for retries in [5, 10, 30, u32::MAX] {
+            let delay = retry_delay(retries, base);
+            assert!(
+                delay <= MAX_RETRY_DELAY,
+                "retries={retries} delay={delay:?} exceeds {MAX_RETRY_DELAY:?}"
             );
         }
     }
