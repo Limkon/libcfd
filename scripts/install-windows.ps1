@@ -3,7 +3,11 @@
 <#
   为 libcfd / 任意命名的 Windows 连接器可执行文件安装开机自启。
 
-  无参数运行时进入交互模式，逐项提示，可直接把文件拖进窗口：
+  无参数运行时显示管理菜单：
+      [1] 安装 / 升级（逐项提示，路径可直接拖进窗口）
+      [2] 重启连接器（停止并重新启动计划任务，验证恢复运行）
+      [3] 卸载连接器（自动检测已安装的计划任务）
+      [4] 退出
       .\install-windows.ps1
       .\install-windows.ps1 -Help
 
@@ -68,13 +72,15 @@ function Show-Help {
     Write-Host @"
 libcfd Windows 连接器安装脚本 $ScriptName
 
-  交互模式（推荐）：不带任何参数运行，按提示逐项输入，路径可直接拖进窗口：
+  管理菜单（推荐）：不带任何参数运行，先选择操作：
+      [1] 安装 / 升级（逐项提示，路径可直接拖进窗口）
+      [2] 重启连接器      [3] 卸载连接器      [4] 退出
       .\install-windows.ps1
 
   无人值守：提供 -ExePath 即完全不提示：
       .\install-windows.ps1 -ExePath 'C:\apps\cf_file_server.exe' -TokenFile 'C:\apps\tunnel-token.txt' -Origin http://127.0.0.1:3000
 
-  卸载：
+  直接卸载（跳过菜单）：
       .\install-windows.ps1 -Uninstall
 
   令牌（任选其一）：
@@ -175,8 +181,15 @@ function Wait-ForConnectorProcesses {
 
     $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
     while ((Get-Date) -lt $deadline) {
-        $processes = @(Get-ProcessListByExePath -ExePath $ExePath)
-        if ($processes.Count -gt 0) {
+        $found = $false
+        try {
+            $found = @(Get-ProcessListByExePath -ExePath $ExePath).Count -gt 0
+        }
+        catch {
+            # 尚无匹配进程：继续等待，直到超时返回 $false。
+            $found = $false
+        }
+        if ($found) {
             return $true
         }
         Start-Sleep -Seconds 1
@@ -238,7 +251,7 @@ function Test-TokenFileValue {
 function Write-InteractiveSeparator {
     Write-Host ''
     Write-Host '=====================================' -ForegroundColor Cyan
-    Write-Host ' libcfd Windows 连接器安装程序' -ForegroundColor Cyan
+    Write-Host ' libcfd Windows 连接器管理程序' -ForegroundColor Cyan
     Write-Host '=====================================' -ForegroundColor Cyan
     Write-Host ''
 }
@@ -248,7 +261,7 @@ if ($Help) {
     exit 0
 }
 
-if ($Uninstall) {
+function Invoke-Uninstall {
     Write-Host '正在卸载 libcfd 隧道服务...' -ForegroundColor Cyan
 
     $candidateTasks = @(
@@ -271,7 +284,7 @@ if ($Uninstall) {
     }
 
     if ($candidateTasks.Count -eq 0) {
-        throw "未找到由 $ScriptName 安装的计划任务。如需手工清理，可删除 $InstallDir（若存在）中的连接器文件。"
+        throw "未找到由 $ScriptName 安装的计划任务，无需卸载。如曾手工安装，请直接删除对应目录中的连接器文件。"
     }
 
     $selectedTasks = @($candidateTasks)
@@ -360,6 +373,74 @@ if ($Uninstall) {
     }
 
     Write-Host '卸载完成。隧道配置与 Cloudflare 侧设置未改动。' -ForegroundColor Green
+}
+
+function Invoke-Restart {
+    Write-Host '正在重启连接器...' -ForegroundColor Cyan
+
+    $candidateTasks = @(
+        Get-ScheduledTask -ErrorAction SilentlyContinue |
+        Where-Object { $_.Description -like "$TaskDescriptionPrefix*" }
+    )
+
+    if ($candidateTasks.Count -eq 0) {
+        throw '未检测到已安装的连接器；请先选择 [1] 安装。'
+    }
+
+    foreach ($task in $candidateTasks) {
+        $action = $task.Actions | Select-Object -First 1
+        if (-not $action -or -not $action.Execute) {
+            Write-Warning "计划任务 '$($task.TaskName)' 没有可执行动作，跳过。"
+            continue
+        }
+
+        $exeLeaf = Split-Path -Leaf $action.Execute
+
+        # 先停计划任务，再清理残余进程。
+        $current = Get-ScheduledTask -TaskName $task.TaskName -TaskPath $task.TaskPath -ErrorAction SilentlyContinue
+        if ($current -and $current.State -eq 'Running') {
+            Stop-ScheduledTask -TaskName $task.TaskName -TaskPath $task.TaskPath -Confirm:$false
+        }
+        $lingering = @(
+            Get-Process -ErrorAction SilentlyContinue |
+            Where-Object { $_.Path -and ((Split-Path -Leaf $_.Path) -ieq $exeLeaf) }
+        )
+        foreach ($process in $lingering) {
+            Write-Host "正在停止进程 $($process.Id) ($($process.ProcessName))。"
+            Stop-Process -Id $process.Id -Force
+        }
+
+        Start-Sleep -Seconds 1
+
+        Write-Host "正在启动计划任务 $($task.TaskName)。"
+        Start-ScheduledTask -TaskName $task.TaskName -TaskPath $task.TaskPath
+
+        # 等待任务进入 Running（最多 15 秒）。
+        $restarted = Get-ScheduledTask -TaskName $task.TaskName -TaskPath $task.TaskPath
+        $deadline = (Get-Date).AddSeconds(15)
+        while ($restarted.State -ne 'Running' -and (Get-Date) -lt $deadline) {
+            Start-Sleep -Seconds 1
+            $restarted = Get-ScheduledTask -TaskName $task.TaskName -TaskPath $task.TaskPath
+        }
+
+        if ($restarted.State -eq 'Running') {
+            Write-Host "计划任务 $($task.TaskName) 已在运行。" -ForegroundColor Green
+        }
+        else {
+            $hint = ''
+            if (Get-Command Get-ScheduledTaskInfo -ErrorAction SilentlyContinue) {
+                $lastTaskResult = (Get-ScheduledTaskInfo -TaskName $task.TaskName -TaskPath $task.TaskPath).LastTaskResult
+                $hint = " LastTaskResult=0x$('{0:X8}' -f [uint32]$lastTaskResult)."
+            }
+            throw "计划任务 $($task.TaskName) 重启失败。$hint 请检查令牌、源站配置，或选择 [1] 重新安装。"
+        }
+    }
+
+    Write-Host '重启完成。' -ForegroundColor Green
+}
+
+if ($Uninstall) {
+    Invoke-Uninstall
     exit 0
 }
 
@@ -368,6 +449,34 @@ $interactive = -not $PSBoundParameters.ContainsKey('ExePath')
 
 if ($interactive) {
     Write-InteractiveSeparator
+    Write-Host '请选择操作：'
+    Write-Host '  [1] 安装 / 升级连接器'
+    Write-Host '  [2] 重启连接器'
+    Write-Host '  [3] 卸载连接器'
+    Write-Host '  [4] 退出'
+    Write-Host ''
+    $choice = ''
+    while ($choice -notin @('1', '2', '3', '4')) {
+        $choice = (Read-Host '请输入选项编号 [1-4]').Trim()
+        if ($choice -notin @('1', '2', '3', '4')) {
+            Write-Warning '无效输入，请输入 1、2、3 或 4。'
+        }
+    }
+
+    if ($choice -eq '2') {
+        Invoke-Restart
+        exit 0
+    }
+    if ($choice -eq '3') {
+        Invoke-Uninstall
+        exit 0
+    }
+    if ($choice -eq '4') {
+        Write-Host '已退出。'
+        exit 0
+    }
+
+    Write-Host ''
     Write-Host '路径提示可直接把文件/文件夹拖进本窗口；直接回车接受 [默认值]。' -ForegroundColor DarkGray
     Write-Host ''
 }
@@ -662,4 +771,4 @@ else {
     Write-Host "令牌保存在 $tokenPath（ACL 仅 SYSTEM/Administrators，UTF-8 无 BOM，未出现在命令行）。"
 }
 Write-Host "连接器进程: $exeTarget --token-file `"$tokenPath`" --origin $Origin"
-Write-Host '如需卸载：运行 install-windows.ps1 -Uninstall'
+Write-Host '管理菜单：再次无参数运行 install-windows.ps1（重启 / 卸载），或用 -Uninstall 直接卸载。'
