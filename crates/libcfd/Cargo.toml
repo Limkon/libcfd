@@ -42,6 +42,7 @@ h2-edge = [
     "dep:rustls-pki-types",
     "dep:webpki-roots",
     "dep:serde_json",
+    "dep:socket2",
 ]
 # Adapter letting an axum Router serve as an HttpOrigin (HTTP only; see docs).
 axum-origin = ["dep:axum", "dep:tower", "dep:bytes"]
@@ -64,6 +65,7 @@ rustls-pki-types = { version = "1.15", optional = true }
 serde = { version = "1.0", features = ["derive"], optional = true }
 serde_json = { version = "1.0", optional = true }
 sha1 = "0.11"
+socket2 = { version = "0.6", features = ["all"], optional = true }
 thiserror = "2.0"
 tokio = { version = "1.53", default-features = false, features = ["net", "rt", "time", "io-util", "sync", "macros", "fs"] }
 tokio-rustls = { version = "0.26", optional = true, default-features = false, features = ["logging", "ring", "tls12"] }

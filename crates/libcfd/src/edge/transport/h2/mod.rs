@@ -16,6 +16,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use bytes::Bytes;
+use socket2::{SockRef, TcpKeepalive};
 use tokio::net::TcpStream;
 
 use crate::edge::configuration::EdgeConfigurationHandler;
@@ -36,6 +37,36 @@ type TlsStream = tokio_rustls::client::TlsStream<TcpStream>;
 
 /// The TLS server name cloudflared uses for HTTP/2 edge connections.
 const EDGE_H2_SNI: &str = "h2.cftunnel.com";
+
+/// Idle time before the first TCP keepalive probe on an edge connection.
+const KEEPALIVE_IDLE: Duration = Duration::from_secs(30);
+
+/// Enables TCP keepalive so a silently dead edge link (NAT timeout, network
+/// switch, sleep/resume) errors out within about a minute instead of hanging
+/// half-open while the process keeps running and the dashboard shows the
+/// tunnel offline. Quinn's QUIC connections get the equivalent treatment
+/// from QUIC-level keepalives; HTTP/2 has no protocol ping here, so the
+/// socket layer does the detecting and the existing reconnect loop takes over.
+fn enable_keepalive(tcp: &TcpStream) {
+    let keepalive = TcpKeepalive::new().with_time(KEEPALIVE_IDLE);
+    // Probe every 10 seconds, three strikes: a dead link is detected in about
+    // a minute. These knobs exist on Linux, Windows, macOS, iOS, Android and
+    // FreeBSD; elsewhere the idle timer alone still applies.
+    #[cfg(any(
+        windows,
+        target_os = "android",
+        target_os = "freebsd",
+        target_os = "ios",
+        target_os = "linux",
+        target_os = "macos",
+    ))]
+    let keepalive = keepalive
+        .with_interval(Duration::from_secs(10))
+        .with_retries(3);
+    if let Err(error) = SockRef::from(tcp).set_tcp_keepalive(&keepalive) {
+        tracing::warn!(?error, "failed to enable TCP keepalive on the edge connection");
+    }
+}
 
 /// State shared between the HTTP/2 connection task and per-stream tasks.
 pub(crate) struct H2Shared {
@@ -69,6 +100,7 @@ impl H2EdgeConnection {
         let connector = tokio_rustls::TlsConnector::from(Arc::new(configuration));
 
         let tcp = TcpStream::connect(peer).await?;
+        enable_keepalive(&tcp);
         let local_ip = control::peer_ip_bytes(&tcp.local_addr()?);
         let server_name = rustls_pki_types::ServerName::try_from(EDGE_H2_SNI.to_string())
             .map_err(|e| Error::h2(format!("invalid edge sni: {e}")))?;
