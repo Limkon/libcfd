@@ -236,6 +236,38 @@ where
     result
 }
 
+/// Establishes a connection for a transport and boxes it behind the
+/// [`EdgeConnection`] abstraction.
+async fn build_connection(
+    transport: Transport,
+    edge: std::net::SocketAddr,
+    ca_cert_pem: Option<&[u8]>,
+    connect_timeout: std::time::Duration,
+) -> Result<Box<dyn EdgeConnection>> {
+    match transport {
+        #[cfg(quic_any)]
+        Transport::Quic => {
+            let connection =
+                tokio::time::timeout(connect_timeout, QuicConnection::connect(edge, ca_cert_pem))
+                    .await
+                    .map_err(|_| Error::quic("edge connection timed out"))??;
+            Ok(Box::new(connection))
+        }
+        #[cfg(feature = "h2-edge")]
+        Transport::H2 => {
+            let (connection, _) = tokio::time::timeout(
+                connect_timeout,
+                H2EdgeConnection::connect(edge, ca_cert_pem),
+            )
+            .await
+            .map_err(|_| Error::h2("edge connection timed out"))??;
+            Ok(Box::new(connection))
+        }
+        #[cfg(all(quic_any, feature = "h2-edge"))]
+        Transport::Auto => unreachable!("transport selection resolves auto before connecting"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -267,37 +299,5 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(stopped.load(Ordering::SeqCst), 4);
-    }
-}
-
-/// Establishes a connection for a transport and boxes it behind the
-/// [`EdgeConnection`] abstraction.
-async fn build_connection(
-    transport: Transport,
-    edge: std::net::SocketAddr,
-    ca_cert_pem: Option<&[u8]>,
-    connect_timeout: std::time::Duration,
-) -> Result<Box<dyn EdgeConnection>> {
-    match transport {
-        #[cfg(quic_any)]
-        Transport::Quic => {
-            let connection =
-                tokio::time::timeout(connect_timeout, QuicConnection::connect(edge, ca_cert_pem))
-                    .await
-                    .map_err(|_| Error::quic("edge connection timed out"))??;
-            Ok(Box::new(connection))
-        }
-        #[cfg(feature = "h2-edge")]
-        Transport::H2 => {
-            let (connection, _) = tokio::time::timeout(
-                connect_timeout,
-                H2EdgeConnection::connect(edge, ca_cert_pem),
-            )
-            .await
-            .map_err(|_| Error::h2("edge connection timed out"))??;
-            Ok(Box::new(connection))
-        }
-        #[cfg(all(quic_any, feature = "h2-edge"))]
-        Transport::Auto => unreachable!("transport selection resolves auto before connecting"),
     }
 }
