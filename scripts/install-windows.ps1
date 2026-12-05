@@ -153,7 +153,7 @@ function Get-ProcessListByExePath {
         Where-Object { $_.ProcessName -eq [System.IO.Path]::GetFileNameWithoutExtension($exeLeaf) })
 
     if ($processes.Count -eq 0) {
-        throw "没有找到与 '$exeLeaf' 匹配的运行进程，无法确认连接器状态。"
+        return
     }
 
     return ,$processes

@@ -54,6 +54,7 @@ pub(crate) struct EdgeRunParameters {
     pub configuration_json: Vec<u8>,
     pub grace_period: Duration,
     pub attempt: u32,
+    pub connection_index: u8,
     pub on_remote_configuration:
         Option<Arc<dyn Fn(crate::edge::RemoteConfiguration) + Send + Sync>>,
     pub on_connected: Option<Arc<dyn Fn() + Send + Sync>>,
@@ -92,6 +93,7 @@ async fn run_quic(connection: Box<QuicConnection>, parameters: EdgeRunParameters
         configuration_json,
         grace_period,
         attempt,
+        connection_index,
         on_remote_configuration,
         on_connected,
     } = parameters;
@@ -99,6 +101,7 @@ async fn run_quic(connection: Box<QuicConnection>, parameters: EdgeRunParameters
     let registration_options = RegistrationOptions {
         origin_local_ip: control::peer_ip_bytes(&edge),
         number_previous_attempts: attempt.min(u8::MAX as u32) as u8,
+        connection_index,
         ..Default::default()
     };
     let registration = tokio::select! {
@@ -119,6 +122,7 @@ async fn run_quic(connection: Box<QuicConnection>, parameters: EdgeRunParameters
         Err(_) => return ServeAttempt::failed(Error::quic("registration timed out")),
     };
     tracing::info!(
+        connection_index,
         tunnel_is_remotely_managed = _details.tunnel_is_remotely_managed,
         location = %_details.location_name,
         "registered with the edge"
@@ -194,6 +198,7 @@ async fn run_h2(connection: Box<H2EdgeConnection>, parameters: EdgeRunParameters
         configuration_json,
         grace_period,
         attempt,
+        connection_index,
         on_remote_configuration,
         on_connected,
         ..
@@ -201,6 +206,7 @@ async fn run_h2(connection: Box<H2EdgeConnection>, parameters: EdgeRunParameters
     let registration_options = RegistrationOptions {
         origin_local_ip: connection.local_ip.clone(),
         number_previous_attempts: attempt.min(u8::MAX as u32) as u8,
+        connection_index,
         ..Default::default()
     };
     let registered = Event::new();
@@ -223,6 +229,7 @@ async fn run_h2(connection: Box<H2EdgeConnection>, parameters: EdgeRunParameters
         biased;
         _ = registered_wait.notified() => {
             registered_at = Some(std::time::Instant::now());
+            tracing::info!(connection_index, "registered with the edge");
             if let Some(ref cb) = on_connected {
                 cb();
             }

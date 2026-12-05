@@ -101,6 +101,8 @@ tar -xzf libcfd-linux-x64.tar.gz
 ./libcfd --token-file ./tunnel-token.txt --origin http://127.0.0.1:8080
 ```
 
+The connector maintains four independently retried edge connections (indices 0–3), so a single connection failure does not interrupt the others. Edge selection is best effort; network restrictions or edge availability may still cause a degraded tunnel.
+
 The workflows build the Windows x64 executable and publish it as the `libcfd-windows-x64` artifact (retained for 14 days; it also contains `install-windows.ps1`), and the Linux x64 binary as the `libcfd-linux-x64` artifact (a gzipped tarball, also retained for 14 days). The CLI does not enable QUIC, quick tunnels, TCP origins, credentials JSON files, or axum integration. Use the Rust library for those features.
 
 ### Auto-start install script

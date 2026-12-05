@@ -50,7 +50,8 @@ pub struct EdgeOptions {
     /// Called with each configuration the edge pushes for a
     /// remotely-managed tunnel (e.g. the hostnames routed to it).
     pub on_remote_configuration: Option<Arc<dyn Fn(RemoteConfiguration) + Send + Sync>>,
-    /// Called when the connection has successfully registered with the edge.
+    /// Called for each connection that successfully registers with the edge,
+    /// including reconnections.
     pub on_connected: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
