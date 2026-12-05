@@ -8,6 +8,8 @@ mod runtime;
 use std::future::Future;
 use std::sync::Arc;
 
+use futures_util::stream::{FuturesUnordered, StreamExt};
+
 use crate::edge::Error as EdgeError;
 use crate::edge::discover_edges;
 use crate::edge::event::Event;
@@ -66,9 +68,27 @@ impl EdgeConnector {
         shutdown: impl Future<Output = ()> + Send + 'static,
     ) -> Result<()> {
         let shutdown_flag = Arc::new(Event::new());
-        tokio::pin!(shutdown);
         let tunnel = Arc::new(tunnel);
         let origin = Arc::new(origin);
+        let workers = FuturesUnordered::new();
+        for index in 0..4 {
+            workers.push(self.run_connection(
+                index,
+                tunnel.clone(),
+                origin.clone(),
+                shutdown_flag.clone(),
+            ));
+        }
+        supervise_connections(workers, shutdown_flag, shutdown).await
+    }
+
+    async fn run_connection(
+        &self,
+        index: u8,
+        tunnel: Arc<Tunnel>,
+        origin: Arc<Origin>,
+        shutdown_flag: Arc<Event>,
+    ) -> Result<()> {
         #[cfg(quic_any)]
         let mut quic_failures: u8 = 0;
         #[cfg(not(quic_any))]
@@ -88,7 +108,7 @@ impl EdgeConnector {
                 .clone()
                 .or_else(|| tunnel.region_override());
             let discovery = tokio::select! {
-                _ = &mut shutdown => return Ok(()),
+                _ = shutdown_flag.notified() => return Ok(()),
                 result = discover_edges(region.as_deref(), self.options.edge_ip_version.as_deref()) => result,
             };
             let edges = match discovery {
@@ -100,7 +120,7 @@ impl EdgeConnector {
                     let delay = retry_delay(attempt, self.options.backoff);
                     tracing::debug!(attempt, ?delay, "retrying edge discovery");
                     tokio::select! {
-                        _ = &mut shutdown => return Ok(()),
+                        _ = shutdown_flag.notified() => return Ok(()),
                         _ = tokio::time::sleep(delay) => {}
                     }
                     continue;
@@ -110,9 +130,10 @@ impl EdgeConnector {
             let mut quic_broken = false;
             #[cfg(not(quic_any))]
             let _quic_broken = false;
-            for edge in &edges {
+            for offset in 0..edges.len() {
+                let edge = &edges[(usize::from(index) + offset) % edges.len()];
                 let established = tokio::select! {
-                    _ = &mut shutdown => return Ok(()),
+                    _ = shutdown_flag.notified() => return Ok(()),
                     result = build_connection(
                         transport,
                         edge.address,
@@ -130,15 +151,13 @@ impl EdgeConnector {
                             configuration_json: self.options.configuration_json.clone(),
                             grace_period: self.options.grace_period,
                             attempt,
+                            connection_index: index,
                             on_remote_configuration: self.options.on_remote_configuration.clone(),
                             on_connected: self.options.on_connected.clone(),
                         });
                         tokio::pin!(run);
                         tokio::select! {
-                            _ = &mut shutdown => {
-                                shutdown_flag.fire();
-                                run.await
-                            }
+                            _ = shutdown_flag.notified() => run.await,
                             result = &mut run => result,
                         }
                     }
@@ -191,11 +210,30 @@ impl EdgeConnector {
             let delay = retry_delay(attempt, self.options.backoff);
             tracing::debug!(attempt, ?delay, "reconnecting after edge failure");
             tokio::select! {
-                _ = &mut shutdown => return Ok(()),
+                _ = shutdown_flag.notified() => return Ok(()),
                 _ = tokio::time::sleep(delay) => {}
             }
         }
     }
+}
+
+/// Drives all connection workers together and drains them on shutdown or error.
+async fn supervise_connections<F>(
+    mut workers: FuturesUnordered<F>,
+    shutdown_flag: Arc<Event>,
+    shutdown: impl Future<Output = ()>,
+) -> Result<()>
+where
+    F: Future<Output = Result<()>>,
+{
+    tokio::pin!(shutdown);
+    let result = tokio::select! {
+        _ = &mut shutdown => Ok(()),
+        result = workers.next() => result.unwrap_or(Ok(())),
+    };
+    shutdown_flag.fire();
+    while workers.next().await.is_some() {}
+    result
 }
 
 /// Establishes a connection for a transport and boxes it behind the
@@ -227,5 +265,39 @@ async fn build_connection(
         }
         #[cfg(all(quic_any, feature = "h2-edge"))]
         Transport::Auto => unreachable!("transport selection resolves auto before connecting"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[tokio::test]
+    async fn shutdown_drains_all_four_workers() {
+        let event = Arc::new(Event::new());
+        let started = Arc::new(AtomicUsize::new(0));
+        let stopped = Arc::new(AtomicUsize::new(0));
+        let workers = FuturesUnordered::new();
+        for _ in 0..4 {
+            let event = event.clone();
+            let started = started.clone();
+            let stopped = stopped.clone();
+            workers.push(async move {
+                started.fetch_add(1, Ordering::SeqCst);
+                event.notified().await;
+                stopped.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            });
+        }
+        let ready = started.clone();
+        supervise_connections(workers, event, async move {
+            while ready.load(Ordering::SeqCst) < 4 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(stopped.load(Ordering::SeqCst), 4);
     }
 }
